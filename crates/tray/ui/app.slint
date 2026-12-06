@@ -1,0 +1,1849 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons, Dot, Pill, Btn, IconBtn, Toggle, Field, Card, Divider, Heading, SettingRow, Segment, Timeline, NavItem, TitleBar, Segmented, DayBar, DayChart } from "widgets.slint";
+import { ListView } from "std-widgets.slint";
+
+export { Theme, Segment, DayBar } from "widgets.slint";
+
+export struct AuxStatusRow {
+    name: string,
+    running: bool,
+    url: string,
+}
+
+export struct AuxEdit {
+    name: string,
+    file: string,
+    folder: string,
+    args: string,
+    url: string,
+    keep-alive: bool,
+    log-output: bool,
+}
+
+export struct DriveEdit {
+    letter: string,
+    share: string,
+}
+
+// One line in a history list.
+export struct HistoryRow {
+    when: string,
+    text: string,
+    result: string,
+    tone: int,
+}
+
+// A remote access drop (or several merged) in a list. `key` identifies it for clicks.
+export struct DropRow {
+    when: string,
+    text: string,
+    result: string,
+    tone: int,
+    key: int,
+}
+
+export struct StatTile {
+    label: string,
+    value: string,
+}
+
+export struct LogRow {
+    when: string,
+    text: string,
+    // 0 info, 1 warning, 2 error, 3 heading
+    tone: int,
+}
+
+export struct BackupRow {
+    name: string,
+    text: string,
+}
+
+// ===================================================================== tray flyout (left-click)
+
+export component FlyoutWindow inherits Window {
+    title: "Plex Media Server Service status";
+    no-frame: true;
+    always-on-top: true;
+    icon: @image-url("../../../assets/logo.png");
+    width: 380px;
+    height: lay.preferred-height;
+    background: Theme.window;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    // 0 running, 1 updating, 2 stopped, 3 starting, 4 stopping, 5 service not reachable
+    in property <int> plex-state: 5;
+    in property <string> status-text: "Connecting to the service…";
+    in property <bool> can-manage;
+    in property <string> remote-label;
+    in property <int> remote-tone: 3;
+    in property <bool> remote-empty: true;
+    in property <[Segment]> remote-segments;
+    in property <string> remote-summary;
+    in property <bool> show-remote;
+    in property <[AuxStatusRow]> aux;
+    in property <string> notice;
+    // How many people are playing something right now.
+    in property <int> watching;
+    in property <string> plex-update;
+
+    callback open-plex();
+    callback restart-plex();
+    callback start-stop();
+    callback open-settings();
+    callback open-data();
+    callback view-log();
+    callback exit-app();
+    callback aux-open(string);
+    callback aux-toggle(string);
+    callback install-update();
+
+    property <bool> running: root.plex-state == 0;
+    property <bool> connected: root.plex-state != 5;
+
+    pure function tile-enabled(i: int) -> bool {
+        if (i == 0) {
+            return root.running;
+        }
+        if (i == 1) {
+            return root.running && root.can-manage;
+        }
+        return root.can-manage && (root.running || root.plex-state == 2);
+    }
+
+    lay := VerticalLayout {
+        // header
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 12px;
+            padding-top: 16px;
+            padding-bottom: 14px;
+            spacing: 12px;
+            Image {
+                source: root.running ? @image-url("../../../assets/logo.png") : @image-url("../../../assets/logo-stopped.png");
+                width: 36px;
+                height: 36px;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text { text: "Plex Media Server"; font-size: 15px; font-weight: 600; color: Theme.text; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Dot { tone: root.running ? 0 : (root.plex-state == 1 || root.plex-state == 3 || root.plex-state == 4) ? 1 : root.connected ? 3 : 2; }
+                    }
+                    Text { text: root.status-text; font-size: 12px; color: Theme.muted; overflow: elide; horizontal-stretch: 1; }
+                }
+            }
+            if root.watching > 0: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 24px;
+                    border-radius: 12px;
+                    background: Theme.button;
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        Text {
+                            text: Icons.play;
+                            font-family: Theme.icon-font;
+                            font-size: 10px;
+                            color: Theme.accent;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "" + root.watching;
+                            font-size: 12px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconBtn {
+                    icon: Icons.settings;
+                    enabled: root.connected;
+                    clicked => { root.open-settings(); }
+                }
+            }
+        }
+
+        // actions
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-bottom: 14px;
+            spacing: 8px;
+            for tile[i] in [
+                { label: "Open Plex", icon: Icons.globe },
+                { label: "Restart", icon: Icons.restart },
+                { label: root.running ? "Stop" : "Start", icon: root.running ? Icons.stop : Icons.play },
+            ]: Rectangle {
+                horizontal-stretch: 1;
+                height: 64px;
+                border-radius: 8px;
+                opacity: root.tile-enabled(i) ? 1 : 0.45;
+                background: i == 0
+                    ? (tta.has-hover && root.tile-enabled(i) ? Theme.accent-hover : Theme.accent)
+                    : (tta.has-hover && root.tile-enabled(i) ? Theme.button-hover : Theme.card);
+                border-width: i == 0 ? 0px : 1px;
+                border-color: Theme.divider;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Text {
+                        text: tile.icon;
+                        font-family: Theme.icon-font;
+                        font-size: 18px;
+                        horizontal-alignment: center;
+                        color: i == 0 ? Theme.on-accent : Theme.text;
+                    }
+                    Text {
+                        text: tile.label;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        font-weight: i == 0 ? 600 : 400;
+                        color: i == 0 ? Theme.on-accent : Theme.text;
+                    }
+                }
+                tta := TouchArea {
+                    enabled: root.tile-enabled(i);
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if (i == 0) { root.open-plex(); }
+                        else if (i == 1) { root.restart-plex(); }
+                        else { root.start-stop(); }
+                    }
+                }
+            }
+        }
+
+        if !root.can-manage && root.connected: HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 10px;
+            spacing: 8px;
+            Text { text: Icons.lock; font-family: Theme.icon-font; color: Theme.muted; vertical-alignment: center; }
+            Text {
+                text: "View only. Administrators and members of 'Plex Service Administrators' can control Plex.";
+                font-size: 12px;
+                color: Theme.muted;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+
+        // remote access
+        if root.show-remote: HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-bottom: 12px;
+            Card {
+                VerticalLayout {
+                    padding: 12px;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Remote access"; font-weight: 600; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                        Pill { tone: root.remote-tone; text: root.remote-label; }
+                    }
+                    Timeline { segments: root.remote-segments; empty: root.remote-empty; }
+                    Text { text: root.remote-summary; font-size: 12px; color: Theme.muted; overflow: elide; }
+                }
+            }
+        }
+
+        // Plex update
+        if root.plex-update != "": HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-bottom: 12px;
+            Card {
+                HorizontalLayout {
+                    padding: 10px;
+                    padding-left: 14px;
+                    spacing: 10px;
+                    Text { text: "Plex " + root.plex-update + " is available"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    Btn {
+                        text: "Install";
+                        enabled: root.can-manage;
+                        clicked => { root.install-update(); }
+                    }
+                }
+            }
+        }
+
+        // auxiliary apps
+        if root.aux.length > 0: HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-bottom: 12px;
+            Card {
+                VerticalLayout {
+                    padding-bottom: 4px;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-top: 10px;
+                        padding-bottom: 4px;
+                        Text { text: "Auxiliary apps"; font-weight: 600; color: Theme.text; }
+                    }
+                    for app[i] in root.aux: VerticalLayout {
+                        if i > 0: Divider { }
+                        HorizontalLayout {
+                            height: 40px;
+                            padding-left: 14px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Dot { tone: app.running ? 0 : 3; }
+                            }
+                            Text {
+                                text: app.name;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                color: app.running ? Theme.text : Theme.soft;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconBtn {
+                                    icon: Icons.open;
+                                    enabled: app.url != "";
+                                    opacity: app.url != "" ? 1 : 0;
+                                    clicked => { root.aux-open(app.name); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconBtn {
+                                    icon: app.running ? Icons.stop : Icons.play;
+                                    enabled: root.can-manage && root.running;
+                                    clicked => { root.aux-toggle(app.name); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.notice != "": HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 12px;
+            Text { text: root.notice; font-size: 12px; color: Theme.warn-text; wrap: word-wrap; }
+        }
+
+        // footer
+        Rectangle {
+            background: Theme.chrome;
+            height: 52px;
+            Rectangle { y: 0px; height: 1px; background: Theme.card-border; }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 2px;
+                for f[i] in [
+                    { label: "Data folder", icon: Icons.folder },
+                    { label: "View log", icon: Icons.log },
+                ]: VerticalLayout {
+                  alignment: center;
+                  Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: fta.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Text { text: f.icon; font-family: Theme.icon-font; color: Theme.soft; vertical-alignment: center; }
+                        Text { text: f.label; font-size: 12.5px; color: Theme.soft; vertical-alignment: center; }
+                    }
+                    fta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (i == 0) { root.open-data(); } else { root.view-log(); }
+                        }
+                    }
+                  }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                VerticalLayout {
+                  alignment: center;
+                  Rectangle {
+                    height: 36px;
+                    border-radius: 6px;
+                    background: eta.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Text { text: Icons.power; font-family: Theme.icon-font; color: Theme.soft; vertical-alignment: center; }
+                        Text { text: "Exit"; font-size: 12.5px; color: Theme.soft; vertical-alignment: center; }
+                    }
+                    eta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.exit-app(); }
+                    }
+                  }
+                }
+            }
+        }
+    }
+
+    // thin outline around the flyout
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.divider;
+    }
+}
+
+// ===================================================================== settings window
+
+export component SettingsWindow inherits Window {
+    title: "Plex Media Server Service settings";
+    no-frame: true;
+    icon: @image-url("../../../assets/logo.png");
+    preferred-width: 860px;
+    preferred-height: 720px;
+    min-width: 760px;
+    min-height: 560px;
+    background: Theme.window;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    in-out property <int> page: 0;
+    in property <bool> can-manage: true;
+    in property <bool> plex-running;
+    in property <string> plex-status: "Plex is running";
+    in property <string> service-version: "Service 2.0.0";
+    in property <string> banner;
+    in property <bool> busy;
+
+    // General
+    in-out property <string> plex-location;
+    in-out property <bool> auto-restart;
+    in-out property <string> restart-delay;
+    in-out property <bool> health-check;
+    in property <[HistoryRow]> plex-outages;
+
+    // Auxiliary apps
+    in property <[AuxEdit]> aux-apps;
+    in-out property <int> aux-selected: -1;
+
+    // Drives
+    in property <[DriveEdit]> drives;
+    in-out property <bool> auto-remount;
+    in-out property <string> remount-count;
+    in-out property <string> remount-delay;
+    in-out property <bool> start-on-mount-fail;
+
+    // Remote access
+    in property <string> ra-state;
+    in property <int> ra-tone: 3;
+    in property <string> ra-detail;
+    in property <string> ra-next;
+    in property <string> ra-summary;
+    in property <[Segment]> ra-day;
+    in property <[Segment]> ra-week;
+    in property <bool> ra-empty: true;
+    in property <[DropRow]> ra-drops;
+    in property <int> ra-drop-count;
+    in property <[StatTile]> ra-stats;
+    in property <[DayBar]> ra-days;
+    in-out property <int> ra-day-picked: -1;
+    in property <string> ra-day-text;
+    in property <string> ra-chart-range;
+    in property <string> ra-advice;
+    in property <string> ra-port;
+    in-out property <int> ra-keep; // 0 = 31 days, 1 = 90, 2 = 365
+    in-out property <string> ra-merge;
+    in property <bool> ra-busy;
+    in property <bool> ra-retry-allowed: true;
+    in-out property <bool> ra-monitor;
+    in-out property <string> ra-interval;
+    in-out property <bool> ra-retry;
+    in-out property <string> ra-retry-after;
+    in-out property <bool> ra-toggle;
+    in-out property <bool> ra-notify;
+
+    // Optimise
+    in property <string> opt-size: "…";
+    in property <string> opt-free: "…";
+    in property <string> opt-free-note;
+    in property <bool> opt-free-high;
+    in property <string> opt-last-deep: "…";
+    in property <string> opt-photo: "…";
+    in property <string> opt-transcode: "…";
+    in property <string> opt-task;
+    in property <bool> opt-sqlite: true;
+    in property <[HistoryRow]> opt-runs;
+    in property <[BackupRow]> opt-backups;
+    in-out property <bool> opt-schedule;
+    in-out property <int> opt-day;
+    in-out property <string> opt-time;
+    in-out property <bool> opt-monthly;
+    in-out property <bool> opt-photo-sched;
+    in-out property <string> opt-keep;
+    in-out property <bool> opt-backup: true;
+    in-out property <string> opt-backup-folder;
+    in property <string> opt-backup-default;
+    in property <string> opt-result;
+    in property <int> opt-result-tone;
+
+    // Tray & appearance (saved for this Windows account)
+    in-out property <int> theme-mode; // 0 auto, 1 light, 2 dark
+    in-out property <bool> start-at-signin;
+    in-out property <bool> notify;
+
+    callback save();
+    callback cancel();
+    callback browse-plex();
+    callback aux-add();
+    callback aux-remove(int);
+    callback aux-set-text(int, string, string);
+    callback aux-set-bool(int, string, bool);
+    callback aux-browse-file(int);
+    callback aux-browse-folder(int);
+    callback drive-add();
+    callback drive-remove(int);
+    callback drive-set(int, string, string);
+    callback ra-check();
+    callback ra-retry-now();
+    callback ra-open-drop(int);
+    callback ra-view-all();
+    callback ra-timeline-clicked(int, float);
+    callback ra-day-chosen(int);
+    callback ra-clear-history();
+    callback opt-run(string);
+    callback opt-restore(string);
+    callback opt-browse-backup();
+    callback opt-open-backups();
+    callback theme-changed(int);
+    callback page-changed(int);
+
+    // Own title bar and window frame
+    in property <bool> maximised;
+    callback start-drag();
+    callback start-resize();
+    callback minimise();
+    callback toggle-maximise();
+    callback close-window();
+
+    // General: start-up and Plex updates
+    in-out property <bool> wait-libraries;
+    in-out property <string> wait-minutes;
+    in-out property <bool> plex-auto-update;
+    in property <string> plex-version-text;
+    in property <string> plex-update;
+    in property <string> plex-update-note;
+    in property <bool> plex-checking;
+    callback plex-check-update();
+    callback plex-install-update();
+
+    // Tray: move settings to another PC
+    callback export-settings();
+    callback import-settings();
+
+    // Log
+    in-out property <int> log-filter;
+    in-out property <string> log-search;
+    in property <[LogRow]> log-rows;
+    in property <string> log-count;
+    callback log-refresh();
+    callback log-open();
+    callback log-filter-changed(int);
+    callback log-search-changed(string);
+
+    VerticalLayout {
+        TitleBar {
+            title: "Plex Media Server Service";
+            maximised: root.maximised;
+            start-drag => { root.start-drag(); }
+            minimise => { root.minimise(); }
+            toggle-maximise => { root.toggle-maximise(); }
+            close => { root.close-window(); }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // ---------------------------------------------------- sidebar
+            Rectangle {
+                width: 196px;
+                background: Theme.chrome;
+                VerticalLayout {
+                    padding-top: 14px;
+                    padding-bottom: 8px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-top: 4px;
+                        padding-bottom: 14px;
+                        Text { text: "Settings"; font-size: 15px; font-weight: 600; color: Theme.text; }
+                    }
+                    for item[i] in [
+                        { label: "General", icon: Icons.sliders },
+                        { label: "Auxiliary apps", icon: Icons.apps },
+                        { label: "Drive mappings", icon: Icons.drive },
+                        { label: "Remote access", icon: Icons.globe },
+                        { label: "Optimise", icon: Icons.gauge },
+                        { label: "Tray & appearance", icon: Icons.display },
+                        { label: "Log", icon: Icons.log },
+                    ]: NavItem {
+                        icon: item.icon;
+                        label: item.label;
+                        active: root.page == i;
+                        show-dot: i == 3 || (i == 4 && root.opt-free-high);
+                        dot-tone: i == 3 ? root.ra-tone : 1;
+                        clicked => {
+                            root.page = i;
+                            root.page-changed(i);
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Rectangle { height: 1px; background: Theme.hover; }
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Dot { tone: root.plex-running ? 0 : 3; }
+                            }
+                            Text { text: root.plex-status; color: Theme.text; overflow: elide; horizontal-stretch: 1; }
+                        }
+                        Text { text: root.service-version; font-size: 12px; color: Theme.muted; }
+                    }
+                }
+            }
+
+            // ---------------------------------------------------- pages
+            Rectangle {
+                horizontal-stretch: 1;
+
+                // General
+                if root.page == 0: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 22px;
+                        padding-bottom: 22px;
+                        spacing: 14px;
+                        alignment: start;
+                        Text { text: "General"; font-size: 22px; font-weight: 600; color: Theme.text; }
+                        Text { text: "How the service runs Plex. Saved on this PC for the service."; color: Theme.muted; wrap: word-wrap; }
+
+                        Heading { text: "Plex"; }
+                        Card {
+                            VerticalLayout {
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 6px;
+                                    Text { text: "Plex Media Server location"; font-weight: 500; color: Theme.text; }
+                                    Text { text: "Leave empty to find it automatically."; font-size: 12px; color: Theme.muted; }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Field {
+                                            horizontal-stretch: 1;
+                                            text <=> root.plex-location;
+                                            placeholder: "Found automatically";
+                                        }
+                                        Btn { text: "Browse…"; clicked => { root.browse-plex(); } }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Restart Plex if it stops by itself";
+                                    caption: "Waits the delay below first. Every time Plex goes down is written to the log either way.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.auto-restart; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Seconds to wait before restarting";
+                                    Field { width: 72px; centered: true; text <=> root.restart-delay; }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Restart Plex if it stops answering";
+                                    caption: "Checked every minute once Plex has been up for 3 minutes; restarted after 3 misses in a row.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.health-check; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Wait for library folders before starting Plex";
+                                    caption: "At start-up, waits until your libraries (e.g. on a NAS) can be reached, so Plex doesn't mark them unavailable.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.wait-libraries; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Longest wait (minutes)";
+                                    caption: "Then Plex starts anyway, and the log says which folders were missing.";
+                                    Field { width: 72px; centered: true; text <=> root.wait-minutes; enabled: root.wait-libraries; }
+                                }
+                            }
+                        }
+
+                        Heading { text: "Plex updates"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: root.plex-update != "" ? "Plex " + root.plex-update + " is available" : "Plex is up to date";
+                                    caption: root.plex-update-note != "" ? root.plex-version-text + " · " + root.plex-update-note : root.plex-version-text;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Btn {
+                                                text: root.plex-checking ? "Checking…" : "Check now";
+                                                enabled: !root.plex-checking;
+                                                clicked => { root.plex-check-update(); }
+                                            }
+                                        }
+                                        if root.plex-update != "": VerticalLayout {
+                                            alignment: center;
+                                            Btn {
+                                                text: "Install";
+                                                primary: true;
+                                                enabled: root.can-manage;
+                                                clicked => { root.plex-install-update(); }
+                                            }
+                                        }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Install Plex updates automatically";
+                                    caption: "At the maintenance time on the Optimise page, only when nobody is watching. The log records the version before and after.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.plex-auto-update; } }
+                                }
+                            }
+                        }
+
+                        Heading { text: "When Plex was down (last 30 days)"; }
+                        Card {
+                            VerticalLayout {
+                                if root.plex-outages.length == 0: HorizontalLayout {
+                                    padding: 14px;
+                                    Text { text: "No outages recorded."; color: Theme.muted; }
+                                }
+                                for row[i] in root.plex-outages: VerticalLayout {
+                                    if i > 0: Divider { }
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 9px;
+                                        padding-bottom: 9px;
+                                        spacing: 12px;
+                                        Text { text: row.when; width: 130px; color: Theme.text; vertical-alignment: center; }
+                                        Text { text: row.text; horizontal-stretch: 1; color: Theme.soft; wrap: word-wrap; vertical-alignment: center; }
+                                        Text {
+                                            text: row.result;
+                                            vertical-alignment: center;
+                                            color: row.tone == 0 ? Theme.good-text : row.tone == 2 ? Theme.bad-text : Theme.muted;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Auxiliary apps
+                if root.page == 1: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 22px;
+                        padding-bottom: 22px;
+                        spacing: 14px;
+                        alignment: start;
+                        Text { text: "Auxiliary apps"; font-size: 22px; font-weight: 600; color: Theme.text; }
+                        Text { text: "Programs started with Plex and stopped with it, such as Tautulli."; color: Theme.muted; wrap: word-wrap; }
+                        Card {
+                            VerticalLayout {
+                                if root.aux-apps.length == 0: HorizontalLayout {
+                                    padding: 14px;
+                                    Text { text: "No auxiliary apps yet."; color: Theme.muted; }
+                                }
+                                for app[i] in root.aux-apps: VerticalLayout {
+                                    if i > 0: Divider { }
+                                    Rectangle {
+                                        height: 44px;
+                                        background: root.aux-selected == i ? Theme.hover : (sel-ta.has-hover ? Theme.hover : transparent);
+                                        sel-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.aux-selected = root.aux-selected == i ? -1 : i; }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 8px;
+                                            spacing: 10px;
+                                            Text {
+                                                text: app.name == "" ? "(no name)" : app.name;
+                                                font-weight: 500;
+                                                color: Theme.text;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: app.file;
+                                                horizontal-stretch: 1;
+                                                font-size: 12px;
+                                                color: Theme.muted;
+                                                overflow: elide;
+                                                vertical-alignment: center;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                IconBtn {
+                                                    icon: Icons.delete;
+                                                    tint: Theme.bad-text;
+                                                    clicked => { root.aux-remove(i); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if root.aux-selected == i: VerticalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-bottom: 14px;
+                                        padding-top: 6px;
+                                        spacing: 8px;
+                                        Text { text: "Name"; font-size: 12px; color: Theme.soft; }
+                                        Field { text: app.name; edited(t) => { root.aux-set-text(i, "name", t); } }
+                                        Text { text: "Program"; font-size: 12px; color: Theme.soft; }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Field { horizontal-stretch: 1; text: app.file; edited(t) => { root.aux-set-text(i, "file", t); } }
+                                            Btn { text: "Browse…"; clicked => { root.aux-browse-file(i); } }
+                                        }
+                                        Text { text: "Start in folder (optional)"; font-size: 12px; color: Theme.soft; }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Field { horizontal-stretch: 1; text: app.folder; edited(t) => { root.aux-set-text(i, "folder", t); } }
+                                            Btn { text: "Browse…"; clicked => { root.aux-browse-folder(i); } }
+                                        }
+                                        Text { text: "Arguments (optional)"; font-size: 12px; color: Theme.soft; }
+                                        Field { text: app.args; edited(t) => { root.aux-set-text(i, "args", t); } }
+                                        Text { text: "Web address, for the tray's open button (optional)"; font-size: 12px; color: Theme.soft; }
+                                        Field { text: app.url; placeholder: "http://localhost:8181"; edited(t) => { root.aux-set-text(i, "url", t); } }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            padding-top: 4px;
+                                            Text { text: "Keep it running (restart if it stops)"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                            Toggle { checked: app.keep-alive; toggled(v) => { root.aux-set-bool(i, "keep-alive", v); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 10px;
+                                            Text { text: "Write its output to the service log"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                            Toggle { checked: app.log-output; toggled(v) => { root.aux-set-bool(i, "log-output", v); } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Btn { text: "Add an app"; icon: Icons.add; clicked => { root.aux-add(); } }
+                        }
+                    }
+                }
+
+                // Drive mappings
+                if root.page == 2: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 22px;
+                        padding-bottom: 22px;
+                        spacing: 14px;
+                        alignment: start;
+                        Text { text: "Drive mappings"; font-size: 22px; font-weight: 600; color: Theme.text; }
+                        Text { text: "Network shares mapped to drive letters before Plex starts, for libraries on a NAS."; color: Theme.muted; wrap: word-wrap; }
+                        Card {
+                            VerticalLayout {
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 56px;
+                                    padding-top: 10px;
+                                    padding-bottom: 6px;
+                                    spacing: 10px;
+                                    Text { text: "Letter"; width: 60px; font-size: 12px; color: Theme.muted; }
+                                    Text { text: "Share, e.g. \\\\nas\\media"; font-size: 12px; color: Theme.muted; }
+                                }
+                                if root.drives.length == 0: HorizontalLayout {
+                                    padding: 14px;
+                                    Text { text: "No drive mappings."; color: Theme.muted; }
+                                }
+                                for d[i] in root.drives: HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 12px;
+                                    padding-top: 6px;
+                                    padding-bottom: 6px;
+                                    spacing: 10px;
+                                    Field { width: 60px; centered: true; text: d.letter; edited(t) => { root.drive-set(i, t, d.share); } }
+                                    Field { horizontal-stretch: 1; text: d.share; edited(t) => { root.drive-set(i, d.letter, t); } }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IconBtn { icon: Icons.delete; tint: Theme.bad-text; clicked => { root.drive-remove(i); } }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    padding-left: 16px;
+                                    alignment: start;
+                                    Btn { text: "Add a mapping"; icon: Icons.add; clicked => { root.drive-add(); } }
+                                }
+                            }
+                        }
+                        Heading { text: "If a share isn't available"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Try again";
+                                    caption: "Useful when the NAS is slower to start than this PC.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.auto-remount; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Attempts";
+                                    Field { width: 72px; centered: true; text <=> root.remount-count; enabled: root.auto-remount; }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Seconds between attempts";
+                                    Field { width: 72px; centered: true; text <=> root.remount-delay; enabled: root.auto-remount; }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Start Plex even if a share couldn't be mapped";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.start-on-mount-fail; } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Remote access
+                if root.page == 3: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 22px;
+                        padding-bottom: 22px;
+                        spacing: 14px;
+                        alignment: start;
+                        Text { text: "Remote access"; font-size: 22px; font-weight: 600; color: Theme.text; }
+                        Text { text: "Watches whether Plex can be reached from outside your network and fixes it when it drops."; color: Theme.muted; wrap: word-wrap; }
+
+                        // ---- now
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Pill { tone: root.ra-tone; text: root.ra-state; }
+                                    Text { text: root.ra-detail; color: Theme.soft; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                }
+                                if root.ra-port != "": Text { text: "Router set-up: " + root.ra-port; font-size: 12px; color: Theme.muted; }
+                                if root.ra-next != "": Text { text: root.ra-next; font-size: 12px; color: Theme.warn-text; wrap: word-wrap; }
+                                Text { text: "Last 24 hours · click a red mark to see that drop"; font-size: 12px; color: Theme.muted; }
+                                Timeline {
+                                    segments: root.ra-day;
+                                    empty: root.ra-empty;
+                                    clickable: true;
+                                    clicked(f) => { root.ra-timeline-clicked(24, f); }
+                                }
+                                Text { text: "Last 7 days"; font-size: 12px; color: Theme.muted; }
+                                Timeline {
+                                    segments: root.ra-week;
+                                    empty: root.ra-empty;
+                                    clickable: true;
+                                    clicked(f) => { root.ra-timeline-clicked(168, f); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Btn { text: "Check now"; enabled: !root.ra-busy; clicked => { root.ra-check(); } }
+                                    Btn {
+                                        text: root.ra-busy ? "Working…" : "Retry now";
+                                        enabled: !root.ra-busy && root.ra-retry-allowed && root.can-manage;
+                                        clicked => { root.ra-retry-now(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---- advice
+                        if root.ra-advice != "": Rectangle {
+                            border-radius: 8px;
+                            background: Theme.warn-bg;
+                            border-width: 1px;
+                            border-color: Theme.accent;
+                            HorizontalLayout {
+                                padding: 12px;
+                                padding-left: 14px;
+                                spacing: 12px;
+                                Text { text: Icons.warning; font-family: Theme.icon-font; color: Theme.warn-text; }
+                                Text { text: root.ra-advice; color: Theme.text; wrap: word-wrap; horizontal-stretch: 1; }
+                            }
+                        }
+
+                        // ---- summary and 31-day chart
+                        Heading { text: "Summary"; }
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    for t in root.ra-stats: VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: t.label; font-size: 12px; color: Theme.muted; }
+                                        Text { text: t.value; font-size: 17px; font-weight: 600; color: Theme.text; }
+                                    }
+                                }
+                                Divider { }
+                                HorizontalLayout {
+                                    Text { text: "Time down each day, last 31 days"; font-size: 12px; color: Theme.muted; horizontal-stretch: 1; }
+                                    Text { text: root.ra-chart-range; font-size: 12px; color: Theme.muted; }
+                                }
+                                DayChart {
+                                    days: root.ra-days;
+                                    picked <=> root.ra-day-picked;
+                                    picked-day(i) => { root.ra-day-chosen(i); }
+                                }
+                                Text {
+                                    text: root.ra-day-text != "" ? root.ra-day-text : "Click a day for its details.";
+                                    font-size: 12px;
+                                    color: root.ra-day-text != "" ? Theme.soft : Theme.muted;
+                                }
+                            }
+                        }
+
+                        // ---- recent drops: about 10 visible, scroll for more
+                        HorizontalLayout {
+                            Heading { text: "Recent drops"; vertical-alignment: center; horizontal-stretch: 1; }
+                            Btn {
+                                text: root.ra-drop-count > 0 ? "View all (" + root.ra-drop-count + ")" : "View all";
+                                clicked => { root.ra-view-all(); }
+                            }
+                        }
+                        Card {
+                            clip: true;
+                            VerticalLayout {
+                            if root.ra-drops.length == 0: HorizontalLayout {
+                                padding: 14px;
+                                Text { text: "No drops recorded."; color: Theme.muted; }
+                            }
+                            if root.ra-drops.length > 0: ListView {
+                                    height: min(root.ra-drops.length, 10) * 46px;
+                                    for row[i] in root.ra-drops: Rectangle {
+                                        height: 46px;
+                                        background: rowta.has-hover ? Theme.hover : transparent;
+                                        if i > 0: Rectangle { y: 0px; height: 1px; background: Theme.card-border; }
+                                        HorizontalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 16px;
+                                            spacing: 12px;
+                                            Text { text: row.when; width: 130px; color: Theme.text; vertical-alignment: center; }
+                                            Text { text: row.text; horizontal-stretch: 1; color: Theme.soft; overflow: elide; vertical-alignment: center; }
+                                            Text {
+                                                text: row.result;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                                max-width: 210px;
+                                                color: row.tone == 0 ? Theme.good-text : row.tone == 2 ? Theme.bad-text : Theme.muted;
+                                            }
+                                        }
+                                        rowta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.ra-open-drop(row.key); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---- settings
+                        Heading { text: "Monitoring"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Watch remote access";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.ra-monitor; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Check every (seconds)";
+                                    caption: "30 or more.";
+                                    Field { width: 72px; centered: true; text <=> root.ra-interval; enabled: root.ra-monitor; }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Fix it automatically after (minutes down)";
+                                    caption: "First asks Plex to test its connection again.";
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Field { width: 72px; centered: true; text <=> root.ra-retry-after; enabled: root.ra-monitor && root.ra-retry; }
+                                        VerticalLayout { alignment: center; Toggle { checked <=> root.ra-retry; enabled: root.ra-monitor; } }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "If that doesn't work, turn remote access off and on";
+                                    caption: "Makes Plex redo its router setup. Repeats after 30 min, 1 h, 2 h, then every 4 h while it's still down; nothing is tried while the internet is down.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.ra-toggle; enabled: root.ra-monitor && root.ra-retry; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Notify me when it drops or comes back";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.ra-notify; enabled: root.ra-monitor; } }
+                                }
+                            }
+                        }
+                        Heading { text: "History"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Show drops less than this many minutes apart as one";
+                                    caption: "Plex's own check often flickers for a minute or two. 0 shows every drop on its own.";
+                                    Field { width: 72px; centered: true; text <=> root.ra-merge; }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Keep history for";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Segmented {
+                                            options: ["31 days", "90 days", "1 year"];
+                                            option-width: 70px;
+                                            selected <=> root.ra-keep;
+                                        }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Clear history";
+                                    caption: "Forgets every drop that has ended. Can't be undone.";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Btn { text: "Clear…"; enabled: root.can-manage; clicked => { root.ra-clear-history(); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Optimise
+                if root.page == 4: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 22px;
+                        padding-bottom: 22px;
+                        spacing: 14px;
+                        alignment: start;
+                        Text { text: "Optimise"; font-size: 22px; font-weight: 600; color: Theme.text; }
+                        Text {
+                            text: "Keeps Plex's database and caches tidy. A large, fragmented database is a common cause of slow browsing and playback starts.";
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                        if root.opt-task != "": Rectangle {
+                            height: 40px;
+                            border-radius: 8px;
+                            background: Theme.warn-bg;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                spacing: 10px;
+                                Text { text: Icons.restart; font-family: Theme.icon-font; color: Theme.warn-text; vertical-alignment: center; }
+                                Text { text: root.opt-task; color: Theme.warn-text; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            }
+                        }
+                        if root.opt-task == "" && root.opt-result != "": Rectangle {
+                            border-radius: 8px;
+                            background: root.opt-result-tone == 0 ? Theme.good-bg : Theme.bad-bg;
+                            HorizontalLayout {
+                                padding: 11px;
+                                padding-left: 14px;
+                                spacing: 10px;
+                                Text {
+                                    text: root.opt-result-tone == 0 ? Icons.check : Icons.warning;
+                                    font-family: Theme.icon-font;
+                                    color: root.opt-result-tone == 0 ? Theme.good-text : Theme.bad-text;
+                                }
+                                Text {
+                                    text: root.opt-result;
+                                    color: root.opt-result-tone == 0 ? Theme.good-text : Theme.bad-text;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+
+                        Heading { text: "Library database"; }
+                        Card {
+                            VerticalLayout {
+                                HorizontalLayout {
+                                    padding: 16px;
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Size"; font-size: 12px; color: Theme.muted; }
+                                        Text { text: root.opt-size; font-size: 18px; font-weight: 600; color: Theme.text; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Unused space inside"; font-size: 12px; color: Theme.muted; }
+                                        Text { text: root.opt-free; font-size: 18px; font-weight: 600; color: root.opt-free-high ? Theme.accent : Theme.text; }
+                                        if root.opt-free-note != "": Text { text: root.opt-free-note; font-size: 12px; color: root.opt-free-high ? Theme.accent : Theme.muted; wrap: word-wrap; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        Text { text: "Last deep clean"; font-size: 12px; color: Theme.muted; }
+                                        Text { text: root.opt-last-deep; font-size: 18px; font-weight: 600; color: Theme.text; }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Quick optimise";
+                                    caption: "Plex's own Optimize Database. Plex keeps running.";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Btn { text: "Run"; enabled: root.can-manage && root.opt-task == "" && root.plex-running; clicked => { root.opt-run("Quick"); } }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Deep clean";
+                                    caption: root.opt-sqlite
+                                        ? "Stops Plex for a few minutes: backs up the database, checks it for damage, then compacts it and rebuilds its indexes with Plex's own SQLite tool. Waits until nobody is watching."
+                                        : "Plex's SQLite tool (Plex SQLite.exe) wasn't found next to Plex, so a deep clean can't run.";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Btn {
+                                            text: "Run deep clean";
+                                            primary: true;
+                                            enabled: root.can-manage && root.opt-task == "" && root.opt-sqlite;
+                                            clicked => { root.opt-run("DeepClean"); }
+                                        }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Back up the database before a deep clean";
+                                    caption: root.opt-backup
+                                        ? "If anything goes wrong the backup is put back automatically. Where backups go is below."
+                                        : "Off: no backup is taken, so there's nothing to restore if you change your mind later.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.opt-backup; } }
+                                }
+                            }
+                        }
+
+                        Heading { text: "Clean up"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Empty library trash";
+                                    caption: "Removes entries for media that's no longer on disk, in every library.";
+                                    VerticalLayout { alignment: center; Btn { text: "Empty"; enabled: root.can-manage && root.opt-task == "" && root.plex-running; clicked => { root.opt-run("EmptyTrash"); } } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Old bundles";
+                                    caption: "Leftover artwork and metadata from removed media.";
+                                    VerticalLayout { alignment: center; Btn { text: "Clean"; enabled: root.can-manage && root.opt-task == "" && root.plex-running; clicked => { root.opt-run("CleanBundles"); } } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Photo and artwork cache";
+                                    caption: "Rebuilt automatically when needed.";
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Text { text: root.opt-photo; color: Theme.soft; vertical-alignment: center; min-width: 64px; horizontal-alignment: right; }
+                                        VerticalLayout { alignment: center; Btn { text: "Clear"; enabled: root.can-manage && root.opt-task == ""; clicked => { root.opt-run("ClearPhotoCache"); } } }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Leftover transcoder files";
+                                    caption: "Only cleared when nobody is watching.";
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Text { text: root.opt-transcode; color: Theme.soft; vertical-alignment: center; min-width: 64px; horizontal-alignment: right; }
+                                        VerticalLayout { alignment: center; Btn { text: "Clear"; enabled: root.can-manage && root.opt-task == ""; clicked => { root.opt-run("ClearTranscodeTemp"); } } }
+                                    }
+                                }
+                            }
+                        }
+
+                        Heading { text: "Schedule"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Run maintenance automatically";
+                                    caption: "Quick optimise and clean-up, once a week. Waits until nobody is watching.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.opt-schedule; } }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-bottom: 12px;
+                                    spacing: 6px;
+                                    for d[i] in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]: Rectangle {
+                                        width: 44px;
+                                        height: 30px;
+                                        border-radius: 6px;
+                                        opacity: root.opt-schedule ? 1 : 0.45;
+                                        background: root.opt-day == i ? Theme.accent : (dta.has-hover ? Theme.button-hover : Theme.button);
+                                        Text {
+                                            text: d;
+                                            font-size: 12px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            color: root.opt-day == i ? Theme.on-accent : Theme.text;
+                                        }
+                                        dta := TouchArea {
+                                            enabled: root.opt-schedule;
+                                            mouse-cursor: pointer;
+                                            clicked => { root.opt-day = i; }
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text { text: "at"; color: Theme.muted; vertical-alignment: center; }
+                                    Field { width: 68px; centered: true; text <=> root.opt-time; enabled: root.opt-schedule; }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Include a deep clean once a month";
+                                    caption: "Plex is stopped for a few minutes. Skipped and tried next week if people are watching.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.opt-monthly; enabled: root.opt-schedule; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Also clear the photo and artwork cache";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.opt-photo-sched; enabled: root.opt-schedule; } }
+                                }
+                            }
+                        }
+
+                        Heading { text: "Backups"; }
+                        Card {
+                            opacity: root.opt-backup ? 1 : 0.6;
+                            VerticalLayout {
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 6px;
+                                    Text { text: "Backup location"; font-weight: 500; color: Theme.text; }
+                                    Text {
+                                        text: "A folder on another drive keeps backups safe if the Plex drive fails. The service's account must be able to write to it.";
+                                        font-size: 12px;
+                                        color: Theme.muted;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Field {
+                                            horizontal-stretch: 1;
+                                            text <=> root.opt-backup-folder;
+                                            placeholder: root.opt-backup-default;
+                                        }
+                                        Btn { text: "Browse…"; clicked => { root.opt-browse-backup(); } }
+                                        Btn { icon: Icons.folder; clicked => { root.opt-open-backups(); } }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Backups to keep";
+                                    caption: "The oldest is deleted when a new one is taken.";
+                                    Field { width: 56px; centered: true; text <=> root.opt-keep; }
+                                }
+                                if root.opt-backups.length == 0: VerticalLayout {
+                                    Divider { }
+                                    HorizontalLayout {
+                                        padding: 14px;
+                                        padding-left: 16px;
+                                        Text { text: "No backups yet. One is taken before every deep clean."; color: Theme.muted; }
+                                    }
+                                }
+                                for b[i] in root.opt-backups: VerticalLayout {
+                                    Divider { }
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 12px;
+                                        Text { text: b.text; color: Theme.soft; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Btn {
+                                            text: "Restore";
+                                            enabled: root.can-manage && root.opt-task == "";
+                                            clicked => { root.opt-restore(b.name); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Heading { text: "Recent runs"; }
+                        Card {
+                            VerticalLayout {
+                                if root.opt-runs.length == 0: HorizontalLayout {
+                                    padding: 14px;
+                                    Text { text: "Nothing has run yet."; color: Theme.muted; }
+                                }
+                                for row[i] in root.opt-runs: VerticalLayout {
+                                    if i > 0: Divider { }
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 9px;
+                                        padding-bottom: 9px;
+                                        spacing: 12px;
+                                        Text { text: row.when; width: 130px; color: Theme.text; vertical-alignment: center; }
+                                        Text { text: row.text; horizontal-stretch: 1; color: Theme.soft; wrap: word-wrap; vertical-alignment: center; }
+                                        Text {
+                                            text: row.result;
+                                            vertical-alignment: center;
+                                            color: row.tone == 0 ? Theme.good-text : row.tone == 2 ? Theme.bad-text : Theme.muted;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Tray & appearance
+                if root.page == 5: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 22px;
+                        padding-bottom: 22px;
+                        spacing: 14px;
+                        alignment: start;
+                        Text { text: "Tray & appearance"; font-size: 22px; font-weight: 600; color: Theme.text; }
+                        Text { text: "How this tray app looks. Saved for your Windows account."; color: Theme.muted; wrap: word-wrap; }
+                        Heading { text: "Appearance"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Theme";
+                                    caption: "Auto follows your Windows light or dark setting.";
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            height: 34px;
+                                            border-radius: 6px;
+                                            background: Theme.chrome;
+                                            border-width: 1px;
+                                            border-color: Theme.divider;
+                                            HorizontalLayout {
+                                                padding: 2px;
+                                                for m[i] in ["Auto", "Light", "Dark"]: Rectangle {
+                                                    width: 64px;
+                                                    border-radius: 4px;
+                                                    background: root.theme-mode == i ? Theme.button : transparent;
+                                                    Text {
+                                                        text: m;
+                                                        font-size: 12.5px;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                        color: root.theme-mode == i ? Theme.text : Theme.muted;
+                                                    }
+                                                    TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            root.theme-mode = i;
+                                                            root.theme-changed(i);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Start the tray app when I sign in";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.start-at-signin; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Show notifications";
+                                    caption: "When Plex stops unexpectedly, comes back, or remote access drops.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.notify; } }
+                                }
+                            }
+                        }
+                        Heading { text: "Move to another PC"; }
+                        Card {
+                            SettingRow {
+                                title: "Export or import all settings";
+                                caption: "One file with the service's and this tray app's settings. Importing fills in this window; press Save to keep it.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout { alignment: center; Btn { text: "Export…"; clicked => { root.export-settings(); } } }
+                                    VerticalLayout { alignment: center; Btn { text: "Import…"; clicked => { root.import-settings(); } } }
+                                }
+                            }
+                        }
+                        Heading { text: "Service"; }
+                        Card {
+                            HorizontalLayout {
+                                padding: 14px;
+                                padding-left: 16px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Dot { tone: root.can-manage ? 0 : 1; }
+                                }
+                                Text {
+                                    text: root.can-manage
+                                        ? "Connected to the service on this PC · full control"
+                                        : "Connected to the service on this PC · view only";
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            
+                // Log
+                if root.page == 6: VerticalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    padding-top: 22px;
+                    padding-bottom: 16px;
+                    spacing: 12px;
+                    Text { text: "Log"; font-size: 22px; font-weight: 600; color: Theme.text; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle {
+                            height: 34px;
+                            border-radius: 6px;
+                            background: Theme.chrome;
+                            border-width: 1px;
+                            border-color: Theme.divider;
+                            HorizontalLayout {
+                                padding: 2px;
+                                for m[i] in ["Everything", "Warnings & errors", "Outages"]: Rectangle {
+                                    width: i == 1 ? 132px : 92px;
+                                    border-radius: 4px;
+                                    background: root.log-filter == i ? Theme.button : transparent;
+                                    Text {
+                                        text: m;
+                                        font-size: 12.5px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        color: root.log-filter == i ? Theme.text : Theme.muted;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.log-filter = i;
+                                            root.log-filter-changed(i);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Field {
+                            horizontal-stretch: 1;
+                            text <=> root.log-search;
+                            placeholder: "Search";
+                            edited(t) => { root.log-search-changed(t); }
+                        }
+                        Btn { icon: Icons.restart; clicked => { root.log-refresh(); } }
+                        Btn { text: "Open as text"; clicked => { root.log-open(); } }
+                    }
+                    Text { text: root.log-count; font-size: 12px; color: Theme.muted; }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.card;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        clip: true;
+                        ListView {
+                            for row in root.log-rows: Rectangle {
+                                height: row.tone == 3 ? 30px : 24px;
+                                background: row.tone == 3 ? Theme.chrome : transparent;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+                                    Text {
+                                        text: row.when;
+                                        width: row.tone == 3 ? 0px : 112px;
+                                        font-size: 12px;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: row.text;
+                                        horizontal-stretch: 1;
+                                        font-size: 12px;
+                                        font-weight: row.tone == 3 ? 600 : 400;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        color: row.tone == 2 ? Theme.bad-text : row.tone == 1 ? Theme.warn-text : Theme.text;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+}
+        }
+
+        // ---------------------------------------------------- footer
+        Rectangle {
+            height: 60px;
+            background: Theme.chrome;
+            Rectangle { y: 0px; height: 1px; background: Theme.hover; }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 10px;
+                Text {
+                    text: !root.can-manage ? "View only: only administrators can change the service's settings." : root.banner;
+                    color: Theme.warn-text;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Btn { text: "Cancel"; width: 96px; clicked => { root.cancel(); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Btn { text: root.busy ? "Saving…" : "Save"; primary: true; width: 96px; enabled: !root.busy; clicked => { root.save(); } }
+                }
+            }
+        }
+    }
+
+    // thin outline, and a grip to resize from the bottom-right corner
+    Rectangle {
+        border-width: root.maximised ? 0px : 1px;
+        border-color: Theme.divider;
+    }
+    if !root.maximised: TouchArea {
+        x: parent.width - 16px;
+        y: parent.height - 16px;
+        width: 16px;
+        height: 16px;
+        mouse-cursor: nwse-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.start-resize();
+            }
+        }
+    }
+}
+
+// ===================================================================== remote access history
+
+export component HistoryWindow inherits Window {
+    title: "Plex Media Server Service remote access history";
+    icon: @image-url("../../../assets/logo.png");
+    no-frame: true;
+    preferred-width: 900px;
+    preferred-height: 640px;
+    min-width: 680px;
+    min-height: 440px;
+    background: Theme.window;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    in property <bool> maximised;
+    in-out property <int> range: 2; // 0 24 h, 1 7 days, 2 31 days, 3 everything kept
+    in-out property <int> sort; // 0 newest, 1 longest, 2 cause
+    in property <[DropRow]> rows;
+    in-out property <int> selected: -1;
+    in property <string> details-title;
+    in property <string> details;
+    in property <string> count-text;
+    in property <string> message;
+
+    callback start-drag();
+    callback start-resize();
+    callback minimise();
+    callback toggle-maximise();
+    callback close-window();
+    callback filters-changed();
+    callback row-chosen(int);
+    callback export-csv();
+
+    VerticalLayout {
+        TitleBar {
+            title: "Remote access history";
+            maximised: root.maximised;
+            start-drag => { root.start-drag(); }
+            minimise => { root.minimise(); }
+            toggle-maximise => { root.toggle-maximise(); }
+            close => { root.close-window(); }
+        }
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                Segmented {
+                    options: ["24 hours", "7 days", "31 days", "Everything"];
+                    option-width: 78px;
+                    selected <=> root.range;
+                    changed(i) => { root.filters-changed(); }
+                }
+                Segmented {
+                    options: ["Newest", "Longest", "Cause"];
+                    option-width: 70px;
+                    selected <=> root.sort;
+                    changed(i) => { root.filters-changed(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Btn { text: "Export CSV…"; clicked => { root.export-csv(); } }
+            }
+            HorizontalLayout {
+                Text { text: root.count-text; font-size: 12px; color: Theme.muted; horizontal-stretch: 1; }
+                Text { text: root.message; font-size: 12px; color: Theme.warn-text; }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 14px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.card;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.card-border;
+                    clip: true;
+                    if root.rows.length == 0: Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "No drops in this period.";
+                        color: Theme.muted;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    ListView {
+                        width: parent.width;
+                        height: parent.height;
+                        for row[i] in root.rows: Rectangle {
+                            height: 46px;
+                            background: root.selected == i ? Theme.hover : (hta.has-hover ? Theme.hover : transparent);
+                            if root.selected == i: Rectangle {
+                                x: 0px;
+                                y: 12px;
+                                width: 3px;
+                                height: 22px;
+                                border-radius: 2px;
+                                background: Theme.accent;
+                            }
+                            if i > 0: Rectangle { y: 0px; height: 1px; background: Theme.card-border; }
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 12px;
+                                Text { text: row.when; width: 128px; color: Theme.text; vertical-alignment: center; }
+                                Text { text: row.text; horizontal-stretch: 1; color: Theme.soft; overflow: elide; vertical-alignment: center; }
+                                Text {
+                                    text: row.result;
+                                    max-width: 170px;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    color: row.tone == 0 ? Theme.good-text : row.tone == 2 ? Theme.bad-text : Theme.muted;
+                                }
+                            }
+                            hta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.selected = i;
+                                    root.row-chosen(i);
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    width: 300px;
+                    background: Theme.card;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.card-border;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        alignment: start;
+                        Text {
+                            text: root.details-title != "" ? root.details-title : "Details";
+                            font-size: 15px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: root.details != "" ? root.details : "Pick a drop to see when it started and ended, what Plex said, whether the internet or your public IP address changed, and which fixes were tried.";
+                            color: root.details != "" ? Theme.soft : Theme.muted;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        border-width: root.maximised ? 0px : 1px;
+        border-color: Theme.divider;
+    }
+    if !root.maximised: TouchArea {
+        x: parent.width - 16px;
+        y: parent.height - 16px;
+        width: 16px;
+        height: 16px;
+        mouse-cursor: nwse-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.start-resize();
+            }
+        }
+    }
+}

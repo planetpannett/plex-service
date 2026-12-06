@@ -1,0 +1,45 @@
+# Builds Plex Media Server Service on GitHub's Windows machines.
+# Every push: the installer is attached to the run under "Artifacts".
+# Publishing a release (or pushing a tag like v2.0.0) also attaches it to that release.
+name: Build installer
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # windows-2022 comes with WiX Toolset v3, which the installer needs.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Make sure WiX Toolset v3 is there
+        shell: pwsh
+        run: |
+          $wix = Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset v3*\bin\candle.exe" -ErrorAction SilentlyContinue
+          if (-not $wix) { choco install wixtoolset --version 3.14.1 -y --no-progress }
+
+      - name: Build the service, tray app and Setup
+        shell: pwsh
+        run: ./build.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/*-Setup.exe
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*-Setup.exe

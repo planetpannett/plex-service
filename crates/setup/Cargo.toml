@@ -1,0 +1,24 @@
+[package]
+name = "plex_service_setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Setup for the Plex Media Server service"
+build = "build.rs"
+
+[[bin]]
+name = "Setup"
+path = "src/main.rs"
+
+[dependencies]
+pms_common.workspace = true
+chrono.workspace = true
+log.workspace = true
+windows-sys.workspace = true
+windows-service.workspace = true
+slint.workspace = true
+rfd.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+winresource.workspace = true

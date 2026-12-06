@@ -1,0 +1,485 @@
+// Shared look for the tray flyout, the settings window and Setup.
+// Icons use the "Segoe MDL2 Assets" font that comes with Windows 10 and 11.
+
+export global Theme {
+    in-out property <bool> dark: true;
+
+    out property <color> window: dark ? #1F2124 : #F7F7F8;
+    out property <color> chrome: dark ? #1A1C1F : #ECEDEF;
+    out property <color> card: dark ? #26282B : #FFFFFF;
+    out property <color> card-border: dark ? #2E3135 : #E0E1E4;
+    out property <color> divider: dark ? #3A3D42 : #D3D5D9;
+    out property <color> text: dark ? #ECEDEE : #1B1C1E;
+    out property <color> soft: dark ? #C9CBCF : #3F4247;
+    out property <color> muted: dark ? #9A9DA3 : #5F636A;
+    out property <color> hover: dark ? #2C2F33 : #E3E4E7;
+    out property <color> input: dark ? #17181A : #FFFFFF;
+    out property <color> button: dark ? #33363A : #E8E9EC;
+    out property <color> button-hover: dark ? #3C3F44 : #DCDEE1;
+    out property <color> switch-off: dark ? #4A4D52 : #C2C5CA;
+    out property <color> accent: #E5A00D;
+    out property <color> accent-hover: #F0B42E;
+    out property <color> on-accent: #1A1C1F;
+    out property <color> green: #4CC26B;
+    out property <color> red: #E05548;
+    out property <color> grey: #8E9197;
+    out property <color> good-text: dark ? #7FD99A : #1E7A3C;
+    out property <color> good-bg: dark ? #23362A : #DDF3E3;
+    out property <color> warn-text: dark ? #F0B42E : #8A5A00;
+    out property <color> warn-bg: dark ? #3A3020 : #FBEFD3;
+    out property <color> bad-text: dark ? #F08A80 : #A12A1F;
+    out property <color> bad-bg: dark ? #3D2624 : #F8DEDB;
+    out property <color> bar-up: dark ? #2F5A3B : #BFE5CB;
+    out property <color> bar-none: dark ? #33363A : #E3E4E7;
+    out property <string> icon-font: "Segoe MDL2 Assets";
+}
+
+// Glyphs in Segoe MDL2 Assets.
+export global Icons {
+    out property <string> play: "\u{E768}";
+    out property <string> stop: "\u{E71A}";
+    out property <string> restart: "\u{E72C}";
+    out property <string> globe: "\u{E774}";
+    out property <string> settings: "\u{E713}";
+    out property <string> folder: "\u{E8B7}";
+    out property <string> log: "\u{E8A5}";
+    out property <string> power: "\u{E7E8}";
+    out property <string> open: "\u{E8A7}";
+    out property <string> add: "\u{E710}";
+    out property <string> delete: "\u{E74D}";
+    out property <string> check: "\u{E73E}";
+    out property <string> warning: "\u{E7BA}";
+    out property <string> sliders: "\u{E9E9}";
+    out property <string> apps: "\u{E71D}";
+    out property <string> drive: "\u{E8CE}";
+    out property <string> gauge: "\u{EC4A}";
+    out property <string> display: "\u{E7F4}";
+    out property <string> lock: "\u{E72E}";
+    out property <string> browse: "\u{E838}";
+}
+
+// Tone for pills and dots: 0 good, 1 working on it, 2 bad, 3 neutral.
+export component Dot inherits Rectangle {
+    in property <int> tone: 3;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: tone == 0 ? Theme.green : tone == 1 ? Theme.accent : tone == 2 ? Theme.red : Theme.grey;
+}
+
+export component Pill inherits Rectangle {
+    in property <int> tone: 3;
+    in property <string> text;
+    height: 22px;
+    border-radius: 11px;
+    background: tone == 0 ? Theme.good-bg : tone == 1 ? Theme.warn-bg : tone == 2 ? Theme.bad-bg : Theme.button;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 9px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Dot { tone: root.tone; width: 6px; height: 6px; border-radius: 3px; }
+        }
+        Text {
+            text: root.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            color: root.tone == 0 ? Theme.good-text : root.tone == 1 ? Theme.warn-text : root.tone == 2 ? Theme.bad-text : Theme.soft;
+        }
+    }
+}
+
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 32px;
+    min-width: 32px;
+    border-radius: 6px;
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.primary
+        ? (ta.has-hover && root.enabled ? Theme.accent-hover : Theme.accent)
+        : (ta.has-hover && root.enabled ? Theme.button-hover : Theme.button);
+    border-width: root.primary ? 0px : 1px;
+    border-color: Theme.divider;
+    HorizontalLayout {
+        padding-left: root.text == "" ? 8px : 14px;
+        padding-right: root.text == "" ? 8px : 14px;
+        spacing: 8px;
+        alignment: center;
+        if root.icon != "": Text {
+            text: root.icon;
+            font-family: Theme.icon-font;
+            font-size: 13px;
+            vertical-alignment: center;
+            color: root.primary ? Theme.on-accent : Theme.text;
+        }
+        if root.text != "": Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-weight: root.primary ? 600 : 400;
+            color: root.primary ? Theme.on-accent : Theme.text;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Small borderless icon button.
+export component IconBtn inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <color> tint: Theme.soft;
+    callback clicked;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    opacity: root.enabled ? 1 : 0.4;
+    background: ta.has-hover && root.enabled ? Theme.button : transparent;
+    Text {
+        text: root.icon;
+        font-family: Theme.icon-font;
+        font-size: 14px;
+        color: root.tint;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.checked ? Theme.accent : Theme.switch-off;
+    knob := Rectangle {
+        x: root.checked ? 21px : 3px;
+        y: 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.checked ? Theme.on-accent : (Theme.dark ? #C9CBCF : #FFFFFF);
+        animate x { duration: 120ms; }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+export component Field inherits Rectangle {
+    in-out property <string> text <=> ti.text;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <bool> centered;
+    in property <bool> password;
+    callback edited(string);
+    callback accepted();
+    height: 32px;
+    min-width: 48px;
+    border-radius: 6px;
+    clip: true;
+    background: Theme.input;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.divider;
+    opacity: root.enabled ? 1 : 0.5;
+    ti := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        horizontal-alignment: root.centered ? center : left;
+        single-line: true;
+        enabled: root.enabled;
+        color: Theme.text;
+        font-size: 13px;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.on-accent;
+        input-type: root.password ? InputType.password : InputType.text;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+    }
+    if ti.text == "": Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.placeholder;
+        color: Theme.muted;
+        overflow: elide;
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.card-border;
+}
+
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.card-border;
+}
+
+export component Heading inherits Text {
+    font-size: 13px;
+    font-weight: 600;
+    color: Theme.muted;
+}
+
+// Title and caption on the left, a control on the right.
+export component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> caption;
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 11px;
+    padding-bottom: 11px;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text { text: root.title; font-weight: 500; color: Theme.text; wrap: word-wrap; }
+        if root.caption != "": Text { text: root.caption; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+    }
+    @children
+}
+
+export struct Segment {
+    start: float,
+    width: float,
+}
+
+// A bar: green when up, red segments for drops. `empty` shows it grey (no data yet).
+export component Timeline inherits Rectangle {
+    in property <[Segment]> segments;
+    in property <bool> empty;
+    in property <bool> clickable;
+    // Where it was clicked, 0 (left) to 1 (right).
+    callback clicked(float);
+    height: 10px;
+    border-radius: 3px;
+    clip: true;
+    background: root.empty ? Theme.bar-none : Theme.bar-up;
+    for s in root.segments: Rectangle {
+        x: parent.width * s.start;
+        y: 0px;
+        width: max(3px, parent.width * s.width);
+        height: parent.height;
+        background: Theme.red;
+    }
+    if root.clickable: TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(self.mouse-x / self.width); }
+    }
+}
+
+// A row of options, one selected.
+export component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in property <length> option-width: 80px;
+    in-out property <int> selected;
+    callback changed(int);
+    height: 32px;
+    border-radius: 6px;
+    background: Theme.chrome;
+    border-width: 1px;
+    border-color: Theme.divider;
+    HorizontalLayout {
+        padding: 2px;
+        for o[i] in root.options: Rectangle {
+            width: root.option-width;
+            border-radius: 4px;
+            background: root.selected == i ? Theme.button : transparent;
+            Text {
+                text: o;
+                font-size: 12.5px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                color: root.selected == i ? Theme.text : Theme.muted;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.selected = i;
+                    root.changed(i);
+                }
+            }
+        }
+    }
+}
+
+export struct DayBar {
+    // 0 to 1 of the chart's height
+    height: float,
+    down: bool,
+}
+
+// One bar per day; click a bar to pick it.
+export component DayChart inherits Rectangle {
+    in property <[DayBar]> days;
+    in-out property <int> picked: -1;
+    callback picked-day(int);
+    height: 64px;
+    HorizontalLayout {
+        spacing: 3px;
+        for d[i] in root.days: Rectangle {
+            horizontal-stretch: 1;
+            Rectangle {
+                y: parent.height - self.height;
+                height: d.down ? max(4px, parent.height * d.height) : 2px;
+                border-radius: 2px;
+                background: root.picked == i ? Theme.accent : d.down ? Theme.red : Theme.bar-up;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.picked = i;
+                    root.picked-day(i);
+                }
+            }
+        }
+    }
+}
+
+export component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> show-dot;
+    in property <int> dot-tone: 3;
+    callback clicked;
+    height: 36px;
+    border-radius: 6px;
+    background: root.active ? Theme.hover : (ta.has-hover ? Theme.hover : transparent);
+    if root.active: Rectangle {
+        x: 0px;
+        y: 10px;
+        width: 3px;
+        height: 16px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Text {
+            text: root.icon;
+            width: 16px;
+            font-family: Theme.icon-font;
+            font-size: 14px;
+            vertical-alignment: center;
+            color: root.active ? Theme.accent : Theme.soft;
+        }
+        Text {
+            text: root.label;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            color: root.active ? Theme.text : Theme.soft;
+        }
+        if root.show-dot: VerticalLayout {
+            alignment: center;
+            Dot { tone: root.dot-tone; }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component CaptionBtn inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> danger;
+    callback clicked;
+    width: 46px;
+    background: cta.has-hover ? (root.danger ? #C42B1C : Theme.hover) : transparent;
+    Text {
+        text: root.glyph;
+        font-family: Theme.icon-font;
+        font-size: 10px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: cta.has-hover && root.danger ? #FFFFFF : Theme.soft;
+    }
+    cta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// The window's own title bar: drag to move (and snap), double-click to maximise.
+export component TitleBar inherits Rectangle {
+    in property <string> title;
+    in property <bool> maximised;
+    in property <bool> can-maximise: true;
+    callback start-drag();
+    callback minimise();
+    callback toggle-maximise();
+    callback close();
+    height: 40px;
+    background: Theme.chrome;
+    drag := TouchArea {
+        property <bool> dragging;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                self.dragging = false;
+            }
+        }
+        moved => {
+            if (self.pressed && !self.dragging
+                && (abs(self.mouse-x - self.pressed-x) > 3px || abs(self.mouse-y - self.pressed-y) > 3px)) {
+                self.dragging = true;
+                root.start-drag();
+            }
+        }
+        double-clicked => {
+            if (root.can-maximise) {
+                root.toggle-maximise();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Image { source: @image-url("../../../assets/logo.png"); width: 18px; height: 18px; }
+        }
+        Text {
+            text: root.title;
+            font-size: 12px;
+            color: Theme.muted;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        CaptionBtn { glyph: "\u{E921}"; clicked => { root.minimise(); } }
+        if root.can-maximise: CaptionBtn {
+            glyph: root.maximised ? "\u{E923}" : "\u{E922}";
+            clicked => { root.toggle-maximise(); }
+        }
+        CaptionBtn { glyph: "\u{E8BB}"; danger: true; clicked => { root.close(); } }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.card-border; }
+}

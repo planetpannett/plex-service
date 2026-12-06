@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Plex Media Server Service 2.0 (Rust).
+
+  Same UpgradeCode as every 1.x release, so installing this removes 1.x (or an older 2.x) and
+  installs 2.0 in one step. Windows rolls the whole thing back if anything fails.
+
+  Built by build.ps1 with WiX Toolset v3:
+    candle -arch x64 -dBinDir=... -dAssetsDir=... -dRootDir=... -ext WixUtilExtension -ext WixUIExtension
+           -ext WixCommonUiExtension.dll Product.wxs
+    light  ... -ext the same ... -cultures:en-us
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
+
+    <?ifndef Version ?>
+    <?define Version = "2.0.0" ?>
+    <?endif ?>
+
+    <Product Id="*" Name="Plex Service" Language="1033" Version="$(var.Version)" Manufacturer="cjmurph"
+             UpgradeCode="daa483bb-c7e1-4c79-a4d6-3c2c4c3d9daf">
+        <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64"
+                 SummaryCodepage="1252" Description="Plex Media Server Service $(var.Version)"/>
+
+        <!-- Removes 1.x / older 2.x first, inside the same transaction. Same version reinstalls cleanly. -->
+        <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"
+                      DowngradeErrorMessage="A newer version of [ProductName] is already installed."/>
+        <MediaTemplate EmbedCab="yes"/>
+
+        <Icon Id="AppIcon" SourceFile="$(var.AssetsDir)app.ico"/>
+        <Property Id="ARPPRODUCTICON" Value="AppIcon"/>
+        <Property Id="ARPURLINFOABOUT" Value="https://github.com/cjmurph/PmsService"/>
+        <Property Id="ARPHELPLINK" Value="https://github.com/cjmurph/PmsService/issues"/>
+        <Property Id="ARPNOMODIFY" Value="1"/>
+        <Property Id="REINSTALLMODE" Value="amus"/>
+
+        <!-- Set by Setup.exe, or by the credentials page when the .msi is run by itself. -->
+        <Property Id="SERVICE_USERNAME" Secure="yes"/>
+        <Property Id="SERVICE_PASSWORD" Secure="yes" Hidden="yes"/>
+        <Property Id="TRAY_AUTOSTART" Value="1" Secure="yes"/>
+        <Property Id="STARTMENU_SHORTCUT" Value="1" Secure="yes"/>
+
+        <!-- Lets Setup (and Windows' Apps list) find where it is installed. -->
+        <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize"/>
+
+        <!-- Close the tray apps (all users) before files are replaced. 2.x trays also listen for Setup's signal. -->
+        <util:CloseApplication Id="CloseTray" Target="PlexServiceTray.exe" CloseMessage="yes"
+                               ElevatedCloseMessage="yes" TerminateProcess="1" RebootPrompt="no" Timeout="5"/>
+
+        <Feature Id="PlexServiceFeature" Title="Plex Media Server Service" Level="1"
+                 Description="Plex Media Server Service $(var.Version)" ConfigurableDirectory="INSTALLDIR">
+            <ComponentRef Id="ServiceComponent"/>
+            <ComponentRef Id="TrayComponent"/>
+            <ComponentRef Id="LicenseComponent"/>
+            <ComponentRef Id="InstallDirComponent"/>
+            <ComponentRef Id="StartMenuComponent"/>
+            <ComponentRef Id="TrayAutostartComponent"/>
+        </Feature>
+
+        <!-- Dialogs for running the .msi by itself (Setup.exe runs it silently with its own screens). -->
+        <UIRef Id="CaTestUI"/>
+        <UI Id="CaTestUI">
+            <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="8"/>
+            <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12"/>
+            <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes"/>
+            <Property Id="DefaultUIFont" Value="WixUI_Font_Normal"/>
+            <Property Id="WixUI_Mode" Value="InstallDir"/>
+            <DialogRef Id="ErrorDlg"/>
+            <DialogRef Id="FatalError"/>
+            <DialogRef Id="FilesInUse"/>
+            <DialogRef Id="MsiRMFilesInUse"/>
+            <DialogRef Id="PrepareDlg"/>
+            <DialogRef Id="ProgressDlg"/>
+            <DialogRef Id="ResumeDlg"/>
+            <DialogRef Id="UserExit"/>
+            <DialogRef Id="ServiceCredentialsDlg"/>
+            <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999">1</Publish>
+            <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication" Order="999">
+                WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed
+            </Publish>
+            <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="ServiceCredentialsDlg">1</Publish>
+            <Publish Dialog="ServiceCredentialsDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="1">Installed</Publish>
+            <Publish Dialog="ServiceCredentialsDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2">NOT Installed</Publish>
+            <Publish Dialog="ServiceCredentialsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2">1</Publish>
+            <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ServiceCredentialsDlg" Order="1">
+                NOT Installed OR WixUI_InstallMode="Change"
+            </Publish>
+            <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg">1</Publish>
+        </UI>
+        <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open the tray app"/>
+        <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
+        <UIRef Id="WixUI_Common"/>
+        <Property Id="WixShellExecTarget" Value="[#PlexServiceTrayExe]"/>
+        <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes"/>
+
+        <!-- Account picker and password check used by the credentials page (kept from 1.x). -->
+        <Binary Id="success_bmp" SourceFile="$(sys.SOURCEFILEDIR)success.bmp"/>
+        <Binary Id="error_bmp" SourceFile="$(sys.SOURCEFILEDIR)error.bmp"/>
+        <Binary Id="ActiveDirectory" SourceFile="$(sys.SOURCEFILEDIR)ActiveDirectory.dll"/>
+        <CustomAction Id="DirectoryObjectPicker" BinaryKey="ActiveDirectory" DllEntry="DirectoryObjectPicker"
+                      Execute="immediate" Return="check"/>
+        <Binary Id="UserPrivileges" SourceFile="$(sys.SOURCEFILEDIR)UserPrivileges.dll"/>
+        <CustomAction Id="CheckCredentials" BinaryKey="UserPrivileges" DllEntry="CheckCredentials" Execute="immediate" Return="check"/>
+        <CustomAction Id="CheckPrivilege" BinaryKey="UserPrivileges" DllEntry="CheckPrivilege" Execute="immediate" Return="check"/>
+        <CustomAction Id="GetUserInfo" BinaryKey="UserPrivileges" DllEntry="GetUserInfo" Execute="immediate" Return="check"/>
+        <CustomAction Id="GetUserNameFormatted" BinaryKey="UserPrivileges" DllEntry="GetUserNameFormat" Execute="immediate" Return="ignore"/>
+    </Product>
+
+    <Fragment>
+        <Directory Id="TARGETDIR" Name="SourceDir">
+            <Directory Id="ProgramFiles64Folder">
+                <Directory Id="INSTALLDIR" Name="Plex Service">
+
+                    <Component Id="ServiceComponent" Guid="252E10F6-3EE3-4AC9-B9CB-D666E08014BD" Win64="yes">
+                        <File Id="PlexServiceExe" Source="$(var.BinDir)PlexService.exe" KeyPath="yes"/>
+                        <ServiceInstall Id="ServiceInstaller"
+                                        Type="ownProcess"
+                                        Vital="yes"
+                                        Name="PlexService"
+                                        DisplayName="Plex Media Server Service"
+                                        Description="Runs Plex Media Server as a Windows service, with remote access monitoring and database maintenance."
+                                        Start="auto"
+                                        Account="[SERVICE_USERNAME]"
+                                        Password="[SERVICE_PASSWORD]"
+                                        ErrorControl="normal">
+                            <!-- Mapping network drives needs the Workstation service. Delayed start lets the
+                                 network (and any NAS) come up before Plex starts. -->
+                            <ServiceDependency Id="LanmanWorkstation"/>
+                            <ServiceConfig Id="DelayedStart" DelayedAutoStart="yes" OnInstall="yes" OnReinstall="yes"/>
+                            <!-- Up to 90 s at shutdown for Plex to close its database properly. -->
+                            <ServiceConfig Id="PreShutdown" PreShutdownDelay="90000" OnInstall="yes" OnReinstall="yes"/>
+                        </ServiceInstall>
+                        <ServiceControl Id="ServiceControl" Start="install" Stop="both" Remove="both"
+                                        Name="PlexService" Wait="yes"/>
+                        <util:ServiceConfig ServiceName="PlexService"
+                                            FirstFailureActionType="restart"
+                                            SecondFailureActionType="restart"
+                                            ThirdFailureActionType="restart"
+                                            ResetPeriodInDays="1"
+                                            RestartServiceDelayInSeconds="20"/>
+                        <util:User Id="ServiceUser" CreateUser="no" Name="[SERVICE_USERNAME]" Password="[SERVICE_PASSWORD]"
+                                   LogonAsService="yes" UpdateIfExists="yes" FailIfExists="no" RemoveOnUninstall="no"/>
+                    </Component>
+
+                    <Component Id="TrayComponent" Guid="E9A09007-46CB-4E9F-A2BE-25D86F3C2CE9" Win64="yes">
+                        <File Id="PlexServiceTrayExe" Source="$(var.BinDir)PlexServiceTray.exe" KeyPath="yes"/>
+                    </Component>
+
+                    <Component Id="LicenseComponent" Guid="91C0DBE2-2028-44FA-A8B1-D2767C5F8C78" Win64="yes">
+                        <File Id="LicenseFile" Source="$(var.RootDir)LICENSE.md" KeyPath="yes"/>
+                    </Component>
+
+                    <Component Id="InstallDirComponent" Guid="42A5F5DC-0D4C-4309-B1FA-C720263BD2A4" Win64="yes">
+                        <RegistryKey Root="HKLM" Key="Software\Plex Service">
+                            <RegistryValue Type="string" Name="InstallDir64" Value="[INSTALLDIR]" KeyPath="yes"/>
+                            <RegistryValue Type="string" Name="Version" Value="$(var.Version)"/>
+                        </RegistryKey>
+                    </Component>
+                </Directory>
+            </Directory>
+
+            <Directory Id="ProgramMenuFolder">
+                <Directory Id="AppMenuFolder" Name="Plex Service">
+                    <Component Id="StartMenuComponent" Guid="91996B6B-727D-4DEE-A60D-6CB6DC2649DE" Win64="yes">
+                        <Condition><![CDATA[STARTMENU_SHORTCUT = "1"]]></Condition>
+                        <Shortcut Id="TrayShortcut" Name="Plex Media Server Service"
+                                  Description="Status and settings for the Plex Media Server service"
+                                  Target="[#PlexServiceTrayExe]" WorkingDirectory="INSTALLDIR">
+                            <!-- Lets the tray's notifications show under its own name. -->
+                            <ShortcutProperty Key="System.AppUserModel.ID" Value="Flash.PlexMediaServerService"/>
+                        </Shortcut>
+                        <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall"/>
+                        <RegistryValue Root="HKLM" Key="Software\Plex Service" Name="StartMenuShortcut" Type="integer"
+                                       Value="1" KeyPath="yes"/>
+                    </Component>
+                </Directory>
+            </Directory>
+
+            <!-- Start the tray app at sign-in for the user who installed it (each user can change it in the tray). -->
+            <Component Id="TrayAutostartComponent" Guid="01875A28-8D87-4A68-ABD6-904AF6ADB4D9" Win64="yes">
+                <Condition><![CDATA[TRAY_AUTOSTART = "1"]]></Condition>
+                <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="PlexServiceTray"
+                               Type="string" Value="&quot;[#PlexServiceTrayExe]&quot;" KeyPath="yes"/>
+            </Component>
+        </Directory>
+    </Fragment>
+
+    <Fragment>
+        <WixVariable Id="WixUIBannerBmp" Value="$(sys.SOURCEFILEDIR)PlexService.bmp"/>
+        <WixVariable Id="WixUIDialogBmp" Value="$(sys.SOURCEFILEDIR)PlexServiceBack.bmp"/>
+    </Fragment>
+
+    <?include ServiceCredentialsUI.wxi ?>
+</Wix>

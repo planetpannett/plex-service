@@ -1,0 +1,484 @@
+import { Theme, Icons, Dot, Btn, Toggle, Field, Card, Divider, TitleBar } from "../../tray/ui/widgets.slint";
+
+export { Theme } from "../../tray/ui/widgets.slint";
+
+export struct StatusLine {
+    label: string,
+    value: string,
+    tone: int,
+}
+
+// phase: 0 waiting, 1 working, 2 done, 3 failed, 4 skipped
+export struct StepRow {
+    text: string,
+    phase: int,
+    time: string,
+}
+
+component StepBadge inherits Rectangle {
+    in property <int> number;
+    in property <int> phase; // 0 later, 1 current, 2 done
+    width: 20px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: root.phase == 2 ? 0px : 1.5px;
+    border-color: root.phase == 1 ? Theme.accent : Theme.switch-off;
+    background: root.phase == 2 ? Theme.green : transparent;
+    Text {
+        text: root.phase == 2 ? Icons.check : ("" + root.number);
+        font-family: root.phase == 2 ? Theme.icon-font : "Segoe UI";
+        font-size: root.phase == 2 ? 9px : 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: root.phase == 2 ? Theme.on-accent : root.phase == 1 ? Theme.accent : Theme.muted;
+    }
+}
+
+export component SetupWindow inherits Window {
+    title: "Plex Media Server Service Setup";
+    icon: @image-url("../../../assets/logo.png");
+    no-frame: true;
+    width: 700px;
+    height: 560px;
+    background: Theme.window;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+
+    in-out property <int> page: 0;
+    in property <string> version: "2.0.0";
+    in property <string> action-word: "Install";
+
+    // Welcome
+    in property <string> welcome-title: "Install Plex Media Server Service";
+    in property <string> welcome-text;
+    in property <[StatusLine]> found;
+    in property <string> warning;
+    in property <string> watching;
+    in property <int> watching-tone: 3;
+    in property <bool> blocked;
+
+    // Options
+    in-out property <string> folder;
+    in-out property <string> account;
+    in-out property <string> password;
+    in-out property <bool> tray-signin: true;
+    in-out property <bool> start-menu: true;
+    in property <string> options-error;
+    in property <bool> checking;
+    in property <bool> local-system;
+
+    // Install
+    in property <string> install-title: "Installing…";
+    in property <string> install-text;
+    in property <float> progress;
+    in property <[StepRow]> steps;
+    in property <string> install-note: "If anything fails, the version you had is put back and started again.";
+
+    // Finish
+    in property <bool> success: true;
+    in property <string> finish-title;
+    in property <string> finish-text;
+    in property <[StatusLine]> results;
+    in-out property <bool> open-tray: true;
+    in property <string> log-path;
+
+    callback next();
+    callback back();
+    callback cancel();
+    callback browse();
+    callback finish();
+    callback open-log();
+    callback start-drag();
+    callback minimise();
+
+    VerticalLayout {
+        TitleBar {
+            title: "Plex Media Server Service Setup";
+            can-maximise: false;
+            start-drag => { root.start-drag(); }
+            minimise => { root.minimise(); }
+            close => {
+                if (root.page == 3) {
+                    root.finish();
+                } else if (root.page != 2) {
+                    root.cancel();
+                }
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // ------------------------------------------------ steps
+            Rectangle {
+                width: 196px;
+                background: Theme.chrome;
+                VerticalLayout {
+                    padding-top: 22px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-bottom: 14px;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-bottom: 20px;
+                        spacing: 10px;
+                        Image { source: @image-url("../../../assets/logo.png"); width: 32px; height: 32px; }
+                        VerticalLayout {
+                            alignment: center;
+                            Text { text: "Plex Service"; font-weight: 600; color: Theme.text; }
+                            Text { text: "Version " + root.version; font-size: 12px; color: Theme.muted; }
+                        }
+                    }
+                    for s[i] in ["Welcome", "Options", root.action-word, "Finish"]: Rectangle {
+                        height: 34px;
+                        border-radius: 6px;
+                        background: root.page == i ? Theme.hover : transparent;
+                        if root.page == i: Rectangle {
+                            x: 0px;
+                            y: 9px;
+                            width: 3px;
+                            height: 16px;
+                            border-radius: 2px;
+                            background: Theme.accent;
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                StepBadge { number: i + 1; phase: root.page > i ? 2 : root.page == i ? 1 : 0; }
+                            }
+                            Text {
+                                text: s;
+                                vertical-alignment: center;
+                                color: root.page == i ? Theme.text : Theme.muted;
+                            }
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+
+            // ------------------------------------------------ pages
+            Rectangle {
+                horizontal-stretch: 1;
+
+                // Welcome
+                if root.page == 0: VerticalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    padding-top: 26px;
+                    padding-bottom: 20px;
+                    spacing: 16px;
+                    alignment: start;
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: root.welcome-title; font-size: 22px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                        Text { text: root.welcome-text; color: Theme.muted; wrap: word-wrap; }
+                    }
+                    if root.found.length > 0: Card {
+                        VerticalLayout {
+                            for line[i] in root.found: VerticalLayout {
+                                if i > 0: Divider { }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 11px;
+                                    padding-bottom: 11px;
+                                    spacing: 12px;
+                                    Text { text: line.label; color: Theme.muted; horizontal-stretch: 1; vertical-alignment: center; }
+                                    if line.tone != 3: VerticalLayout { alignment: center; Dot { tone: line.tone; } }
+                                    Text { text: line.value; font-weight: 500; color: Theme.text; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+                    if root.warning != "": Rectangle {
+                        border-radius: 8px;
+                        background: root.blocked ? Theme.bad-bg : Theme.warn-bg;
+                        border-width: 1px;
+                        border-color: root.blocked ? Theme.red : Theme.accent;
+                        HorizontalLayout {
+                            padding: 12px;
+                            padding-left: 14px;
+                            spacing: 12px;
+                            Text { text: Icons.warning; font-family: Theme.icon-font; color: root.blocked ? Theme.bad-text : Theme.warn-text; }
+                            Text { text: root.warning; color: Theme.text; wrap: word-wrap; horizontal-stretch: 1; }
+                        }
+                    }
+                    if root.watching != "": HorizontalLayout {
+                        spacing: 8px;
+                        Text {
+                            text: root.watching-tone == 0 ? Icons.check : Icons.warning;
+                            font-family: Theme.icon-font;
+                            color: root.watching-tone == 0 ? Theme.good-text : Theme.warn-text;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.watching;
+                            color: root.watching-tone == 0 ? Theme.good-text : Theme.warn-text;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+
+                // Options
+                if root.page == 1: VerticalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    padding-top: 26px;
+                    padding-bottom: 20px;
+                    spacing: 14px;
+                    alignment: start;
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Options"; font-size: 22px; font-weight: 600; color: Theme.text; }
+                        Text { text: "Carried over from your current install where there is one."; color: Theme.muted; wrap: word-wrap; }
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Install folder"; font-size: 12px; color: Theme.soft; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Field { horizontal-stretch: 1; text <=> root.folder; }
+                            Btn { text: "Browse…"; clicked => { root.browse(); } }
+                        }
+                    }
+                    Card {
+                        VerticalLayout {
+                            VerticalLayout {
+                                padding: 14px;
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 8px;
+                                Text { text: "Run Plex as"; font-weight: 500; color: Theme.text; }
+                                Text {
+                                    text: "Use the same Windows account as before, so Plex keeps its library and sign-in. Windows needs the account's password to run a service as it.";
+                                    font-size: 12px;
+                                    color: Theme.muted;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Field { horizontal-stretch: 1; text <=> root.account; placeholder: "PC-NAME\\user"; }
+                                    Field {
+                                        horizontal-stretch: 1;
+                                        text <=> root.password;
+                                        password: true;
+                                        placeholder: root.local-system ? "No password needed" : "Password";
+                                        enabled: !root.local-system;
+                                        accepted => { root.next(); }
+                                    }
+                                }
+                                if root.options-error != "": Text { text: root.options-error; color: Theme.bad-text; wrap: word-wrap; font-size: 12px; }
+                            }
+                            Divider { }
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                spacing: 12px;
+                                Text { text: "Start the tray app when I sign in"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                Toggle { checked <=> root.tray-signin; }
+                            }
+                            Divider { }
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                padding-top: 10px;
+                                padding-bottom: 10px;
+                                spacing: 12px;
+                                Text { text: "Start menu shortcut"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                Toggle { checked <=> root.start-menu; }
+                            }
+                        }
+                    }
+                }
+
+                // Install
+                if root.page == 2: VerticalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    padding-top: 26px;
+                    padding-bottom: 20px;
+                    spacing: 14px;
+                    alignment: start;
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: root.install-title; font-size: 22px; font-weight: 600; color: Theme.text; }
+                        Text { text: root.install-text; color: Theme.muted; overflow: elide; }
+                    }
+                    Rectangle {
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.button;
+                        clip: true;
+                        Rectangle {
+                            x: 0px;
+                            width: parent.width * max(0, min(1, root.progress));
+                            height: parent.height;
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            for st in root.steps: HorizontalLayout {
+                                height: 34px;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 18px;
+                                        height: 18px;
+                                        border-radius: 9px;
+                                        border-width: st.phase == 0 ? 1.5px : 0px;
+                                        border-color: Theme.switch-off;
+                                        background: st.phase == 2 ? Theme.good-bg : st.phase == 3 ? Theme.bad-bg : transparent;
+                                        Text {
+                                            text: st.phase == 2 ? Icons.check : st.phase == 3 ? "\u{E711}" : st.phase == 1 ? Icons.restart : st.phase == 4 ? "–" : "";
+                                            font-family: st.phase == 4 ? "Segoe UI" : Theme.icon-font;
+                                            font-size: 10px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            color: st.phase == 2 ? Theme.green : st.phase == 3 ? Theme.red : st.phase == 1 ? Theme.accent : Theme.muted;
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: st.text;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    font-weight: st.phase == 1 ? 600 : 400;
+                                    color: st.phase == 0 || st.phase == 4 ? Theme.muted : Theme.text;
+                                    overflow: elide;
+                                }
+                                Text { text: st.time; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+
+                // Finish
+                if root.page == 3: VerticalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    padding-top: 26px;
+                    padding-bottom: 20px;
+                    spacing: 16px;
+                    alignment: start;
+                    HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            width: 48px;
+                            height: 48px;
+                            border-radius: 24px;
+                            background: root.success ? Theme.good-bg : Theme.bad-bg;
+                            Text {
+                                text: root.success ? Icons.check : "\u{E711}";
+                                font-family: Theme.icon-font;
+                                font-size: 20px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                color: root.success ? Theme.green : Theme.red;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: root.finish-title; font-size: 22px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                        Text { text: root.finish-text; color: Theme.muted; wrap: word-wrap; }
+                    }
+                    if root.results.length > 0: Card {
+                        VerticalLayout {
+                            for line[i] in root.results: VerticalLayout {
+                                if i > 0: Divider { }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 11px;
+                                    padding-bottom: 11px;
+                                    spacing: 10px;
+                                    VerticalLayout { alignment: center; Dot { tone: line.tone; } }
+                                    Text { text: line.label; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                    }
+                    if root.success: HorizontalLayout {
+                        spacing: 10px;
+                        Toggle { checked <=> root.open-tray; }
+                        Text { text: "Open the tray app"; color: Theme.text; vertical-alignment: center; }
+                    }
+                    if !root.success && root.log-path != "": HorizontalLayout {
+                        alignment: start;
+                        Btn { text: "Open the setup log"; icon: Icons.log; clicked => { root.open-log(); } }
+                    }
+                }
+            }
+        }
+
+        // ---------------------------------------------------- footer
+        Rectangle {
+            height: 60px;
+            background: Theme.chrome;
+            Rectangle { y: 0px; height: 1px; background: Theme.hover; }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 10px;
+                Text {
+                    text: root.page == 2 ? root.install-note : "";
+                    font-size: 12px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                if root.page == 0 || root.page == 1: VerticalLayout {
+                    alignment: center;
+                    Btn { text: "Cancel"; width: 96px; clicked => { root.cancel(); } }
+                }
+                if root.page == 1: VerticalLayout {
+                    alignment: center;
+                    Btn { text: "Back"; width: 96px; enabled: !root.checking; clicked => { root.back(); } }
+                }
+                if root.page == 0: VerticalLayout {
+                    alignment: center;
+                    Btn { text: "Next"; primary: true; width: 96px; enabled: !root.blocked; clicked => { root.next(); } }
+                }
+                if root.page == 1: VerticalLayout {
+                    alignment: center;
+                    Btn {
+                        text: root.checking ? "Checking…" : root.action-word;
+                        icon: Icons.lock;
+                        primary: true;
+                        width: 120px;
+                        enabled: !root.checking;
+                        clicked => { root.next(); }
+                    }
+                }
+                if root.page == 2: VerticalLayout {
+                    alignment: center;
+                    Btn { text: "Cancel"; width: 96px; enabled: false; }
+                }
+                if root.page == 3: VerticalLayout {
+                    alignment: center;
+                    Btn { text: root.success ? "Finish" : "Close"; primary: true; width: 96px; clicked => { root.finish(); } }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        border-width: 1px;
+        border-color: Theme.divider;
+    }
+}

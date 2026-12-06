@@ -1,0 +1,7 @@
+/target
+/dist
+*.wixobj
+*.wixpdb
+*.msi
+*.exe
+*.pdb

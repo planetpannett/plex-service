@@ -1,0 +1,27 @@
+[package]
+name = "plex_service_tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "System tray app for the Plex Media Server service"
+build = "build.rs"
+
+[[bin]]
+name = "PlexServiceTray"
+path = "src/main.rs"
+
+[dependencies]
+pms_common.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+log.workspace = true
+windows-sys.workspace = true
+slint.workspace = true
+tray-icon.workspace = true
+rfd.workspace = true
+notify-rust.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+winresource.workspace = true
