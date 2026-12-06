@@ -4,7 +4,13 @@
 
 Runs Plex Media Server as a Windows service, so it starts with the PC without anyone signing in, with a tray app to control it. Written in Rust, based on [cjmurph/PmsService](https://github.com/cjmurph/PmsService).
 
-<!-- Screenshots go in docs/screenshots/ (generic, no personal details). -->
+<p align="center"><img src="docs/screenshots/flyout.png" alt="Tray flyout" width="380"></p>
+
+| Remote access | Optimise |
+| --- | --- |
+| ![Remote access](docs/screenshots/remote.png) | ![Optimise](docs/screenshots/optimise.png) |
+| **Tray & appearance** | **Setup** |
+| ![Tray and appearance](docs/screenshots/appearance.png) | ![Setup](docs/screenshots/setup.png) |
 
 ## Build
 
