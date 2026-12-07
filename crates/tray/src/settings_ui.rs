@@ -1091,7 +1091,8 @@ fn export_settings(app: &Weak<RefCell<App>>) {
             tray: platform::TraySettings {
                 theme: ctx.win.get_theme_mode(),
                 notify: ctx.win.get_notify(),
-                settings_window: None,
+                check_app_updates: ctx.win.get_app_auto_check(),
+                ..Default::default()
             },
         }
     };
@@ -1139,6 +1140,7 @@ fn import_settings(app: &Weak<RefCell<App>>) {
             fill(&ctx.win, &ctx.aux, &ctx.drives, &service);
             ctx.win.set_theme_mode(file.tray.theme);
             ctx.win.set_notify(file.tray.notify);
+            ctx.win.set_app_auto_check(file.tray.check_app_updates);
             ctx.win.set_banner(format!("Imported from {}. Press Save to keep it.", path.display()).into());
         }
         Err(e) => ctx.win.set_banner(format!("Couldn't import: {e}").into()),
