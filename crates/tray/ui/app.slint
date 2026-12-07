@@ -427,7 +427,7 @@ export component SettingsWindow inherits Window {
     in property <bool> can-manage: true;
     in property <bool> plex-running;
     in property <string> plex-status: "Plex is running";
-    in property <string> service-version: "Service 2.0.0";
+    in property <string> service-version: "Service 2.0.1";
     in property <string> banner;
     in property <bool> busy;
 
@@ -551,6 +551,17 @@ export component SettingsWindow inherits Window {
     in property <bool> plex-checking;
     callback plex-check-update();
     callback plex-install-update();
+
+    // General: updates for this app, from GitHub
+    in-out property <bool> app-auto-check: true;
+    in property <string> app-version-text;
+    in property <string> app-update;
+    in property <string> app-update-note;
+    in property <bool> app-checking;
+    in property <bool> app-downloading;
+    callback app-check-update();
+    callback app-install-update();
+    callback app-open-release();
 
     // Tray: move settings to another PC
     callback export-settings();
@@ -731,6 +742,52 @@ export component SettingsWindow inherits Window {
                                     title: "Install Plex updates automatically";
                                     caption: "At the maintenance time on the Optimise page, only when nobody is watching. The log records the version before and after.";
                                     VerticalLayout { alignment: center; Toggle { checked <=> root.plex-auto-update; } }
+                                }
+                            }
+                        }
+
+                        Heading { text: "Plex Media Server Service updates"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: root.app-downloading ? "Downloading version " + root.app-update + "…"
+                                        : root.app-update != "" ? "Version " + root.app-update + " is available"
+                                        : root.app-checking ? "Looking for updates…"
+                                        : "This app is up to date";
+                                    caption: root.app-update-note != "" ? root.app-version-text + " · " + root.app-update-note : root.app-version-text;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        if root.app-update != "": VerticalLayout {
+                                            alignment: center;
+                                            Btn {
+                                                text: "What's new";
+                                                clicked => { root.app-open-release(); }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Btn {
+                                                text: root.app-checking ? "Checking…" : "Check now";
+                                                enabled: !root.app-checking && !root.app-downloading;
+                                                clicked => { root.app-check-update(); }
+                                            }
+                                        }
+                                        if root.app-update != "": VerticalLayout {
+                                            alignment: center;
+                                            Btn {
+                                                text: root.app-downloading ? "Downloading…" : "Install";
+                                                primary: true;
+                                                enabled: !root.app-downloading;
+                                                clicked => { root.app-install-update(); }
+                                            }
+                                        }
+                                    }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Check for updates automatically";
+                                    caption: "Once a day, from the releases on GitHub. Installing asks first and keeps your settings.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.app-auto-check; } }
                                 }
                             }
                         }

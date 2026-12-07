@@ -229,11 +229,23 @@ pub struct TraySettings {
     pub theme: i32,
     pub notify: bool,
     pub settings_window: Option<WindowPlace>,
+    /// Look for a newer version of this app on GitHub once a day.
+    pub check_app_updates: bool,
+    pub last_app_update_check: Option<chrono::DateTime<chrono::Utc>>,
+    /// The newest version already announced, so it's only announced once.
+    pub app_update_announced: String,
 }
 
 impl Default for TraySettings {
     fn default() -> Self {
-        TraySettings { theme: 0, notify: true, settings_window: None }
+        TraySettings {
+            theme: 0,
+            notify: true,
+            settings_window: None,
+            check_app_updates: true,
+            last_app_update_check: None,
+            app_update_announced: String::new(),
+        }
     }
 }
 

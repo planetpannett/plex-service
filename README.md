@@ -1,4 +1,4 @@
-# Plex Media Server Service 2.0.0
+# Plex Media Server Service 2.0.1
 
 <p align="center"><img src="assets/logo.png" alt="Plex Media Server Service logo" width="128"></p>
 
@@ -22,8 +22,8 @@ Double-click **build.bat**. It needs:
 
 When it finishes, `dist\` contains:
 
-- `PlexMediaServerService-2.0.0-Setup.exe`: the installer
-- `PlexMediaServerService-2.0.0.msi`: the same install with plain Windows Installer screens
+- `PlexMediaServerService-2.0.1-Setup.exe`: the installer
+- `PlexMediaServerService-2.0.1.msi`: the same install with plain Windows Installer screens
 
 To release a new version, change `version` in `Cargo.toml` and run build.bat again. GitHub builds the installer on every push (under the run's *Artifacts*) and attaches it to a release when you publish one.
 
@@ -40,7 +40,7 @@ To release a new version, change `version` in `Cargo.toml` and run build.bat aga
   - **Left-click:** a status flyout with Open Plex, Restart and Stop, remote access for the last 24 hours, auxiliary apps, and a counter of how many people are watching.
   - **Right-click:** a menu that follows Windows' light or dark theme.
 - **Settings:**
-  - **General:** where Plex is installed; restart Plex if it stops by itself or stops answering; wait for library folders (e.g. on a NAS) before starting Plex; Plex updates, with automatic install at the maintenance time; a list of every time Plex was down and why.
+  - **General:** where Plex is installed; restart Plex if it stops by itself or stops answering; wait for library folders (e.g. on a NAS) before starting Plex; Plex updates, with automatic install at the maintenance time; updates for this app (see below); a list of every time Plex was down and why.
   - **Auxiliary apps:** programs started and stopped with Plex, such as Tautulli.
   - **Drive mappings:** network shares mapped to drive letters before Plex starts.
   - **Remote access:** watches whether Plex can be reached from outside your network and fixes it when it drops (asks Plex to test again, then turns remote access off and on, backing off up to every 4 hours). It shows 24-hour and 7-day timelines, a 31-day chart, a summary, recent drops and a full history window with details and CSV export. It records your public IP address and every fix tried, and gives advice such as setting up a manual port forward.
@@ -48,6 +48,10 @@ To release a new version, change `version` in `Cargo.toml` and run build.bat aga
   - **Tray & appearance:** light, dark or auto theme, start at sign-in, notifications, and export or import of all settings.
   - **Log:** the service log with filters and search.
 - **Control:** administrators, the service's own account and members of the local *Plex Service Administrators* group get full control; other users see the status only.
+
+## Updates for this app
+
+Settings › General › **Plex Media Server Service updates** shows the installed version and checks the [releases on GitHub](https://github.com/planetpannett/plex-service/releases). It checks when Settings opens and once a day in the background (switch this off on the same page), with a notification the first time a new version turns up. **Install** downloads the new Setup and runs it: Windows asks for permission, then Setup upgrades in place and keeps your settings. **What's new** opens the release page.
 
 ## Where things are
 

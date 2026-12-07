@@ -7,6 +7,7 @@
 
 slint::include_modules!();
 
+mod app_update;
 mod history;
 mod menu;
 mod platform;
@@ -40,6 +41,10 @@ pub enum Msg {
     Optimise(Box<OptimiseInfo>),
     Saved(Result<(), String>),
     Log(Result<String, String>),
+    /// GitHub's answer about a newer version of this app. `manual`: "Check now" was pressed.
+    AppUpdate { result: Result<Option<app_update::Release>, String>, manual: bool },
+    /// The new Setup has been downloaded (or the download failed).
+    AppUpdateReady(Result<std::path::PathBuf, String>),
     Error(String),
 }
 
@@ -74,6 +79,21 @@ pub struct App {
     show_event: Option<win::OwnedHandle>,
     notice: Option<(String, Instant)>,
     seen_first_status: bool,
+    /// This app's own updates, from GitHub.
+    pub app_update: AppUpdateState,
+    started: Instant,
+}
+
+/// What's known about a newer version of this app.
+#[derive(Default)]
+pub struct AppUpdateState {
+    pub checking: bool,
+    pub downloading: bool,
+    /// Set once GitHub has answered at least once this run.
+    pub checked_at: Option<chrono::DateTime<chrono::Local>>,
+    pub newer: Option<app_update::Release>,
+    /// The last problem, shown under the version.
+    pub note: String,
 }
 
 fn load_icon(id: u16) -> Icon {
@@ -370,6 +390,8 @@ impl App {
                     self.refresh_flyout();
                     settings_ui::refresh_status(self);
                 }
+                Msg::AppUpdate { result, manual } => self.app_update_result(result, manual),
+                Msg::AppUpdateReady(result) => self.app_update_ready(result),
                 Msg::Error(e) => {
                     self.show_notice(&e);
                     if let Some(s) = &self.settings {
@@ -379,6 +401,9 @@ impl App {
                 other => settings_ui::handle(self, other),
             }
         }
+
+        // Look for a newer version of this app once a day.
+        self.maybe_check_app_update();
 
         // Hide the flyout when it loses focus.
         if self.flyout_visible && self.flyout_shown_at.elapsed() > Duration::from_millis(400) {
@@ -654,6 +679,8 @@ fn main() {
         show_event: platform::create_show_event(),
         notice: None,
         seen_first_status: false,
+        app_update: AppUpdateState::default(),
+        started: Instant::now(),
     }));
     wire_flyout(&app);
 
@@ -681,4 +708,96 @@ fn main() {
     log::info!("Tray app closed.");
     drop(timer);
     drop(app);
+}
+
+// ---------------------------------------------------------------- this app's own updates
+
+impl App {
+    /// Once a day (and a minute after start-up), if switched on.
+    fn maybe_check_app_update(&mut self) {
+        if !self.tray_settings.check_app_updates || self.app_update.checking || self.app_update.downloading {
+            return;
+        }
+        let due = match self.tray_settings.last_app_update_check {
+            None => true,
+            Some(t) => chrono::Utc::now() - t > chrono::Duration::hours(24),
+        };
+        // Give the PC a minute after sign-in before going online.
+        if due && self.started.elapsed() > Duration::from_secs(60) {
+            self.check_app_update(false);
+        }
+    }
+
+    /// Ask GitHub for the newest release, in the background.
+    pub fn check_app_update(&mut self, manual: bool) {
+        if self.app_update.checking {
+            return;
+        }
+        self.app_update.checking = true;
+        self.tray_settings.last_app_update_check = Some(chrono::Utc::now());
+        self.tray_settings.save();
+        settings_ui::show_app_update(self);
+        background(&self.tx, move || Some(Msg::AppUpdate { result: app_update::check(), manual }));
+    }
+
+    fn app_update_result(&mut self, result: Result<Option<app_update::Release>, String>, manual: bool) {
+        self.app_update.checking = false;
+        match result {
+            Ok(newer) => {
+                self.app_update.checked_at = Some(chrono::Local::now());
+                self.app_update.note.clear();
+                if let Some(rel) = &newer {
+                    log::info!("Version {} of this app is available (running {}).", rel.version, pms_common::VERSION);
+                    if !manual && self.tray_settings.app_update_announced != rel.version {
+                        self.tray_settings.app_update_announced = rel.version.clone();
+                        self.tray_settings.save();
+                        platform::notify(
+                            &format!("Plex Media Server Service {} is available", rel.version),
+                            "Open Settings › General to install it. Your settings are kept.",
+                        );
+                    }
+                }
+                self.app_update.newer = newer;
+            }
+            Err(e) => {
+                log::warn!("Update check failed: {e}");
+                // A failed automatic check stays quiet; try again in a day.
+                if manual {
+                    self.app_update.note = e;
+                }
+            }
+        }
+        settings_ui::show_app_update(self);
+    }
+
+    /// Download the new Setup, then run it.
+    pub fn install_app_update(&mut self) {
+        let Some(rel) = self.app_update.newer.clone() else { return };
+        if self.app_update.downloading {
+            return;
+        }
+        self.app_update.downloading = true;
+        self.app_update.note.clear();
+        settings_ui::show_app_update(self);
+        background(&self.tx, move || Some(Msg::AppUpdateReady(app_update::download(&rel))));
+    }
+
+    fn app_update_ready(&mut self, result: Result<std::path::PathBuf, String>) {
+        self.app_update.downloading = false;
+        match result {
+            Ok(path) => {
+                log::info!("Starting {} to update this app.", path.display());
+                if win::shell_open(&path.to_string_lossy()) {
+                    self.app_update.note = "Setup is running. It closes this window and the tray while it updates.".into();
+                } else {
+                    self.app_update.note = "Setup didn't start (was the Windows prompt declined?). Press Install to try again.".into();
+                }
+            }
+            Err(e) => {
+                log::warn!("Update download failed: {e}");
+                self.app_update.note = e;
+            }
+        }
+        settings_ui::show_app_update(self);
+    }
 }

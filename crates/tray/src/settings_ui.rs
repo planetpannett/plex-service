@@ -210,6 +210,7 @@ pub fn open(app: &Rc<RefCell<App>>) {
         win.set_notify(a.tray_settings.notify);
         win.set_start_at_signin(platform::start_at_signin());
         win.set_service_version(format!("Service {}", pms_common::VERSION).into());
+        win.set_app_auto_check(a.tray_settings.check_app_updates);
         win.set_banner("Loading settings…".into());
         win.set_busy(true);
     }
@@ -257,6 +258,14 @@ pub fn open(app: &Rc<RefCell<App>>) {
             groups: Vec::new(),
             day_texts: Vec::new(),
         });
+    }
+    show_app_update(&app.borrow());
+    // Look on GitHub when Settings opens, if that hasn't been done since the tray started.
+    {
+        let mut a = app.borrow_mut();
+        if a.tray_settings.check_app_updates && a.app_update.checked_at.is_none() && !a.app_update.checking {
+            a.check_app_update(true);
+        }
     }
     let a = app.borrow();
     request_data(&a);
@@ -462,6 +471,34 @@ fn wire(app: &Rc<RefCell<App>>, win: &SettingsWindow, aux: &Rc<VecModel<AuxEdit>
     win.on_plex_install_update(move || {
         if let Some(a) = a.upgrade() {
             crate::install_update(&a);
+        }
+    });
+
+    // ---- this app's own updates (GitHub)
+    let a = Rc::downgrade(app);
+    win.on_app_check_update(move || {
+        if let Some(a) = a.upgrade() {
+            a.borrow_mut().check_app_update(true);
+        }
+    });
+    let a = Rc::downgrade(app);
+    win.on_app_install_update(move || {
+        if let Some(a) = a.upgrade() {
+            a.borrow_mut().install_app_update();
+        }
+    });
+    let a = Rc::downgrade(app);
+    win.on_app_open_release(move || {
+        if let Some(a) = a.upgrade() {
+            let page = a
+                .borrow()
+                .app_update
+                .newer
+                .as_ref()
+                .map(|r| r.page.clone())
+                .filter(|p| !p.is_empty())
+                .unwrap_or_else(|| format!("https://github.com/{}/releases", crate::app_update::REPO));
+            pms_common::win::shell_open(&page);
         }
     });
 
@@ -798,6 +835,9 @@ fn save(app: &Weak<RefCell<App>>) {
             theme: ctx.win.get_theme_mode(),
             notify: ctx.win.get_notify(),
             settings_window: a.tray_settings.settings_window,
+            check_app_updates: ctx.win.get_app_auto_check(),
+            last_app_update_check: a.tray_settings.last_app_update_check,
+            app_update_announced: a.tray_settings.app_update_announced.clone(),
         };
         let can_manage = a.status.as_ref().map(|s| s.can_manage).unwrap_or(false);
         // Only send the service settings when something changed and this user may change them.
@@ -1103,4 +1143,20 @@ fn import_settings(app: &Weak<RefCell<App>>) {
         }
         Err(e) => ctx.win.set_banner(format!("Couldn't import: {e}").into()),
     }
+}
+
+/// This app's version and update state, on the General page.
+pub fn show_app_update(app: &App) {
+    let Some(ctx) = app.settings.as_ref() else { return };
+    let w = &ctx.win;
+    let u = &app.app_update;
+    w.set_app_checking(u.checking);
+    w.set_app_downloading(u.downloading);
+    w.set_app_update(u.newer.as_ref().map(|r| r.version.clone()).unwrap_or_default().into());
+    let mut caption = format!("Version {} installed", pms_common::VERSION);
+    if let Some(t) = u.checked_at {
+        caption.push_str(&format!(" · checked {}", t.format("%H:%M")));
+    }
+    w.set_app_version_text(caption.into());
+    w.set_app_update_note(u.note.clone().into());
 }
