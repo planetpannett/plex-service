@@ -4,13 +4,15 @@
 
 Runs Plex Media Server as a Windows service, so it starts with the PC without anyone signing in, with a tray app to control it. Written in Rust, based on [cjmurph/PmsService](https://github.com/cjmurph/PmsService).
 
-<p align="center"><img src="docs/screenshots/flyout.png" alt="Tray flyout" width="380"></p>
+<p align="center"><img src="docs/screenshots/flyout.png" alt="Tray flyout with an update available" width="380"></p>
 
-| Remote access | Optimise |
+| General | Notifications |
 | --- | --- |
-| ![Remote access](docs/screenshots/remote.png) | ![Optimise](docs/screenshots/optimise.png) |
-| **Tray & appearance** | **Setup** |
-| ![Tray and appearance](docs/screenshots/appearance.png) | ![Setup](docs/screenshots/setup.png) |
+| ![General: watchdog, updates and diagnostics](docs/screenshots/general.png) | ![Notifications with Home Assistant](docs/screenshots/notifications.png) |
+| **Remote access** | **Optimise** |
+| ![Remote access: tagged drops and weekly summary](docs/screenshots/remote.png) | ![Optimise: database health](docs/screenshots/optimise.png) |
+| **Restore preview** | **Setup** |
+| ![Restore preview](docs/screenshots/restore.png) | ![Setup](docs/screenshots/setup.png) |
 
 ## Build
 
