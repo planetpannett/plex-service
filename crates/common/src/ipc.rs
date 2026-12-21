@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{OptimiseInfo, OptimiseTask, PlexOutage, RemoteOutage, StatusInfo};
-use crate::settings::Settings;
+use crate::settings::{NotificationSettings, Settings};
 use crate::win::wide;
 
 pub const PIPE_NAME: &str = r"\\.\pipe\PlexMediaServerService";
@@ -47,6 +47,8 @@ pub enum Request {
     CheckPlexUpdate,
     /// Forget remote access drops that have ended.
     ClearRemoteHistory,
+    /// Send a test notification to Home Assistant with these (maybe unsaved) settings.
+    TestNotifications { notifications: NotificationSettings },
 }
 
 impl Request {

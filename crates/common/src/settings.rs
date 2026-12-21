@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::model::EventKind;
+
 /// Missing or `null` → the type's default.
 fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
@@ -126,6 +128,74 @@ impl OptimiseSettings {
     }
 }
 
+/// New in 2.0.2: where each kind of notification goes, and the Home Assistant (MQTT) connection.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct NotificationSettings {
+    /// Send notifications to Home Assistant through an MQTT broker.
+    pub mqtt_enabled: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub mqtt_host: String,
+    pub mqtt_port: i32,
+    #[serde(deserialize_with = "null_default")]
+    pub mqtt_username: String,
+    #[serde(deserialize_with = "null_default")]
+    pub mqtt_password: String,
+    /// Each kind: shown on this PC (the tray app) and/or sent to Home Assistant.
+    pub plex_pc: bool,
+    pub plex_ha: bool,
+    pub remote_pc: bool,
+    pub remote_ha: bool,
+    pub weekly_pc: bool,
+    pub weekly_ha: bool,
+    pub folders_pc: bool,
+    pub folders_ha: bool,
+    pub optimise_pc: bool,
+    pub optimise_ha: bool,
+    pub updates_pc: bool,
+    pub updates_ha: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            mqtt_enabled: false,
+            mqtt_host: String::new(),
+            mqtt_port: 1883,
+            mqtt_username: String::new(),
+            mqtt_password: String::new(),
+            plex_pc: true,
+            plex_ha: true,
+            remote_pc: true,
+            remote_ha: true,
+            weekly_pc: false,
+            weekly_ha: true,
+            folders_pc: true,
+            folders_ha: true,
+            optimise_pc: true,
+            optimise_ha: false,
+            updates_pc: true,
+            updates_ha: false,
+        }
+    }
+}
+
+impl NotificationSettings {
+    /// (show on this PC, send to Home Assistant) for one kind of event.
+    pub fn route(&self, kind: EventKind) -> (bool, bool) {
+        let ha = self.mqtt_enabled;
+        match kind {
+            EventKind::Plex => (self.plex_pc, ha && self.plex_ha),
+            EventKind::RemoteAccess => (self.remote_pc, ha && self.remote_ha),
+            EventKind::Weekly => (self.weekly_pc, ha && self.weekly_ha),
+            EventKind::Folders => (self.folders_pc, ha && self.folders_ha),
+            EventKind::Optimise => (self.optimise_pc, ha && self.optimise_ha),
+            EventKind::Update => (self.updates_pc, ha && self.updates_ha),
+            EventKind::Test => (false, ha),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Settings {
@@ -159,6 +229,19 @@ pub struct Settings {
     pub wait_for_libraries_minutes: i32,
     /// Install Plex updates automatically at the maintenance time, when nobody is watching.
     pub plex_update_auto: bool,
+    /// New in 2.0.2: restart Plex when it's running but stuck (very slow, or a stuck transcoder).
+    pub watchdog_enabled: bool,
+    /// Restart after Plex has answered very slowly for this many minutes.
+    pub watchdog_slow_minutes: i32,
+    /// Restart after the transcoder has used lots of CPU with nobody watching for this many minutes.
+    pub watchdog_transcoder_minutes: i32,
+    /// Wait for streams to finish before a watchdog restart.
+    pub watchdog_wait_for_viewers: bool,
+    /// Install new versions of this app from GitHub at the maintenance time, when nobody is watching.
+    pub app_update_auto: bool,
+    /// Send a summary of the week's remote access every Monday morning.
+    pub remote_weekly_summary: bool,
+    pub notifications: NotificationSettings,
     /// Full path to "Plex Media Server.exe", if the user picked one.
     #[serde(deserialize_with = "null_default")]
     pub user_defined_install_location: String,
@@ -188,6 +271,13 @@ impl Default for Settings {
             wait_for_libraries: true,
             wait_for_libraries_minutes: 5,
             plex_update_auto: false,
+            watchdog_enabled: true,
+            watchdog_slow_minutes: 5,
+            watchdog_transcoder_minutes: 10,
+            watchdog_wait_for_viewers: true,
+            app_update_auto: false,
+            remote_weekly_summary: true,
+            notifications: NotificationSettings::default(),
             user_defined_install_location: String::new(),
             optimise: OptimiseSettings::default(),
         }
@@ -242,6 +332,15 @@ impl Settings {
         self.wait_for_libraries_minutes = self.wait_for_libraries_minutes.clamp(1, 60);
         self.remote_history_days = self.remote_history_days.clamp(7, 365);
         self.remote_access_merge_minutes = self.remote_access_merge_minutes.clamp(0, 60);
+        self.watchdog_slow_minutes = self.watchdog_slow_minutes.clamp(1, 120);
+        self.watchdog_transcoder_minutes = self.watchdog_transcoder_minutes.clamp(2, 240);
+        self.notifications.mqtt_port = if (1..=65535).contains(&self.notifications.mqtt_port) {
+            self.notifications.mqtt_port
+        } else {
+            1883
+        };
+        self.notifications.mqtt_host = self.notifications.mqtt_host.trim().to_string();
+        self.notifications.mqtt_username = self.notifications.mqtt_username.trim().to_string();
         self.optimise.schedule_day = self.optimise.schedule_day.clamp(0, 6);
         self.optimise.backups_to_keep = self.optimise.backups_to_keep.clamp(1, 20);
         self.optimise.backup_folder = self.optimise.backup_folder.trim().trim_end_matches('\\').to_string();

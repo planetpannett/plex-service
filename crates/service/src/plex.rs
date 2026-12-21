@@ -49,6 +49,10 @@ pub enum StopReason {
     UserRestart,
     /// Health check: Plex stopped answering.
     NotResponding,
+    /// Watchdog: Plex answered very slowly for several minutes.
+    WatchdogSlow,
+    /// Watchdog: the transcoder used lots of CPU with nobody watching.
+    WatchdogTranscoder,
     /// Optimise: deep clean.
     DeepClean,
     /// Optimise: restoring a database backup.
@@ -63,6 +67,8 @@ impl StopReason {
             StopReason::User => "Stopped from the tray",
             StopReason::UserRestart => "Restarted from the tray",
             StopReason::NotResponding => "Not responding",
+            StopReason::WatchdogSlow => "Restarted by the watchdog: answering very slowly",
+            StopReason::WatchdogTranscoder => "Restarted by the watchdog: transcoder stuck with nobody watching",
             StopReason::DeepClean => "Stopped for a deep clean",
             StopReason::Restore => "Stopped to restore a database backup",
             StopReason::ServiceStopping => "Service stopped or Windows shutting down",
@@ -70,7 +76,7 @@ impl StopReason {
     }
 
     fn intentional(self) -> bool {
-        !matches!(self, StopReason::NotResponding)
+        !matches!(self, StopReason::NotResponding | StopReason::WatchdogSlow | StopReason::WatchdogTranscoder)
     }
 }
 
@@ -500,17 +506,25 @@ impl Supervisor {
                 return true;
             }
             if start.elapsed() >= limit {
+                let list = missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ");
                 log::warn!(
-                    "Starting Plex anyway: after {} minutes these library folders still can't be reached: {}",
+                    "Starting Plex anyway: after {} minutes these library folders still can't be reached: {list}",
                     limit.as_secs() / 60,
-                    missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")
+                );
+                self.core.push_event(
+                    pms_common::EventKind::Folders,
+                    "Library folders still offline",
+                    &format!("Plex started anyway after {} minutes. Missing: {list}", limit.as_secs() / 60),
                 );
                 return true;
             }
             if !logged {
-                log::info!(
-                    "Waiting for library folders before starting Plex: {}",
-                    missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")
+                let list = missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ");
+                log::info!("Waiting for library folders before starting Plex: {list}");
+                self.core.push_event(
+                    pms_common::EventKind::Folders,
+                    "Library folders offline",
+                    &format!("Plex is waiting for {list} before it starts."),
                 );
                 logged = true;
             }

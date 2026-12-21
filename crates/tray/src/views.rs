@@ -7,7 +7,7 @@ use pms_common::{
 };
 use slint::{ModelRc, SharedString, VecModel};
 
-use crate::{AuxStatusRow, BackupRow, HistoryRow, Segment};
+use crate::{AuxStatusRow, BackupRow, HealthBar, HealthTile, HistoryRow, Segment};
 
 pub fn plex_state_index(s: Option<&StatusInfo>) -> i32 {
     match s.map(|s| s.plex) {
@@ -346,9 +346,20 @@ pub fn drop_row(g: &DropGroup, key: i32) -> crate::DropRow {
     };
     text.push_str(&format!(" · {}", g.cause()));
     if g.ip_changed() {
-        text.push_str(" · public IP changed");
+        let before = g.members.iter().map(|o| o.public_ip_before.as_str()).find(|ip| !ip.is_empty()).unwrap_or("");
+        let after = g.members.iter().rev().map(|o| o.public_ip_after.as_str()).find(|ip| !ip.is_empty()).unwrap_or("");
+        text.push_str(&format!(" · IP {before} → {after}"));
     }
+    let (tag, tag_tone) = if g.internet_down() {
+        ("Internet down", 2)
+    } else if g.ip_changed() {
+        ("Public IP changed", 1)
+    } else {
+        ("Plex", 3)
+    };
     crate::DropRow {
+        tag: tag.into(),
+        tag_tone,
         when: local(g.start).into(),
         text: text.into(),
         result: if g.ongoing() { "still down".into() } else { g.last().resolution.describe().into() },
@@ -565,4 +576,131 @@ pub fn drops_csv(history: &[RemoteOutage]) -> String {
         out.push_str("\r\n");
     }
     out
+}
+
+/// Under Recent drops: say when most drops are the internet provider's or router's doing.
+pub fn drops_note(groups: &[DropGroup]) -> String {
+    let recent: Vec<&DropGroup> = groups.iter().rev().take(10).collect();
+    let outside = recent.iter().filter(|g| g.ip_changed() || g.internet_down()).count();
+    if recent.len() < 2 || outside == 0 || outside * 2 < recent.len() {
+        return String::new();
+    }
+    format!(
+        "{outside} of the last {} drops happened when your public IP changed or your internet connection was down: \
+         that's your internet provider or router, not Plex.",
+        recent.len()
+    )
+}
+
+/// Optimise › Database health: tiles, the chart of the last 8 deep cleans, and a note.
+pub struct HealthView {
+    pub tiles: Vec<HealthTile>,
+    pub bars: Vec<HealthBar>,
+    pub line: String,
+    pub note: String,
+}
+
+pub fn health_view(info: &OptimiseInfo) -> HealthView {
+    // History is newest first; the chart reads left to right, oldest first.
+    let mut cleans: Vec<&pms_common::OptimiseRun> =
+        info.history.iter().filter(|r| r.deep_clean && r.ok && r.db_size_after.is_some()).take(8).collect();
+    cleans.reverse();
+    let date = |t: DateTime<Utc>| t.with_timezone(&Local).format("%d %b").to_string();
+
+    let mut tiles = Vec::new();
+    let (size_note, size_tone) = match cleans.first() {
+        Some(first) if cleans.len() > 1 => {
+            let then = first.db_size_after.unwrap_or(0);
+            if info.db_size < then {
+                (format!("−{} since {}", format_bytes(then - info.db_size), date(first.started)), 0)
+            } else {
+                (format!("+{} since {}", format_bytes(info.db_size - then), date(first.started)), 3)
+            }
+        }
+        _ => ("Library database".to_string(), 3),
+    };
+    tiles.push(HealthTile {
+        label: "Database now".into(),
+        value: format_bytes(info.db_size).into(),
+        note: size_note.into(),
+        tone: size_tone,
+    });
+
+    let latest_deep = info.history.iter().find(|r| r.deep_clean);
+    let (clean_value, clean_note, clean_tone) = match (cleans.last(), cleans.first()) {
+        (Some(last), Some(first)) => {
+            let now_secs = last.plex_stopped_secs.unwrap_or(0) as i64;
+            let then_secs = first.plex_stopped_secs.unwrap_or(0) as i64;
+            if cleans.len() > 1 && then_secs > 0 {
+                (
+                    format_duration(now_secs),
+                    format!("was {} on {}", format_duration(then_secs), date(first.started)),
+                    if now_secs <= then_secs { 0 } else { 3 },
+                )
+            } else {
+                (format_duration(now_secs), format!("on {}", date(last.started)), 3)
+            }
+        }
+        _ => (
+            info.last_deep_clean.map(|t| date(t)).unwrap_or_else(|| "Never".into()),
+            "Plex stopped while it runs".to_string(),
+            3,
+        ),
+    };
+    tiles.push(HealthTile {
+        label: "Last deep clean".into(),
+        value: clean_value.into(),
+        note: clean_note.into(),
+        tone: clean_tone,
+    });
+
+    let (check_value, check_note, check_tone) = match latest_deep.and_then(|r| r.integrity_ok) {
+        Some(true) => {
+            let in_a_row = info
+                .history
+                .iter()
+                .filter(|r| r.deep_clean)
+                .take_while(|r| r.integrity_ok == Some(true))
+                .count();
+            (
+                "OK".to_string(),
+                if in_a_row == 1 { "Passed at the last deep clean".to_string() } else { format!("{in_a_row} checks in a row") },
+                0,
+            )
+        }
+        Some(false) => ("Problem".to_string(), "Damage found: see Recent runs".to_string(), 1),
+        None => ("–".to_string(), "Checked at every deep clean".to_string(), 3),
+    };
+    tiles.push(HealthTile {
+        label: "Integrity check".into(),
+        value: check_value.into(),
+        note: check_note.into(),
+        tone: check_tone,
+    });
+
+    let max_size = cleans.iter().filter_map(|r| r.db_size_after).max().unwrap_or(1).max(1) as f32 * 1.1;
+    let max_secs = cleans.iter().filter_map(|r| r.plex_stopped_secs).max().unwrap_or(0).max(60) as f32 * 1.15;
+    let n = cleans.len().max(1) as f32;
+    let mut line = String::new();
+    let bars: Vec<HealthBar> = cleans
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let size = r.db_size_after.unwrap_or(0) as f32 / max_size;
+            let time = r.plex_stopped_secs.unwrap_or(0) as f32 / max_secs;
+            let x = (i as f32 + 0.5) / n * 1000.0;
+            let y = 100.0 - time * 100.0;
+            line.push_str(&format!("{}{x:.1} {y:.1} ", if i == 0 { "M " } else { "L " }));
+            HealthBar { size, time, label: date(r.started).into() }
+        })
+        .collect();
+    let note = if bars.is_empty() {
+        "The chart fills in from the next deep clean: each one records the database size and how long Plex was stopped."
+            .to_string()
+    } else {
+        "Bars: database size after each deep clean. Line: how long Plex was stopped. A database that grows between \
+         cleans is normal; one that takes longer to clean every time is worth a look."
+            .to_string()
+    };
+    HealthView { tiles, bars, line: line.trim().to_string(), note }
 }

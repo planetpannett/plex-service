@@ -56,6 +56,9 @@ export global Icons {
     out property <string> display: "\u{E7F4}";
     out property <string> lock: "\u{E72E}";
     out property <string> browse: "\u{E838}";
+    out property <string> bell: "\u{E7ED}";
+    out property <string> copy: "\u{E8C8}";
+    out property <string> download: "\u{E896}";
 }
 
 // Tone for pills and dots: 0 good, 1 working on it, 2 bad, 3 neutral.
@@ -482,4 +485,36 @@ export component TitleBar inherits Rectangle {
         CaptionBtn { glyph: "\u{E8BB}"; danger: true; clicked => { root.close(); } }
     }
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.card-border; }
+}
+
+// A themed checkbox (no label: put the text next to it).
+export component Check inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: root.checked ? Theme.accent : Theme.input;
+    border-width: root.checked ? 0px : 1.5px;
+    border-color: Theme.switch-off;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: checkbox;
+    accessible-checked: root.checked;
+    if root.checked: Text {
+        text: Icons.check;
+        font-family: Theme.icon-font;
+        font-size: 11px;
+        color: Theme.on-accent;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
 }

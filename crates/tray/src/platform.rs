@@ -322,3 +322,67 @@ pub fn alert(title: &str, text: &str) {
         .set_level(rfd::MessageLevel::Error)
         .show();
 }
+
+/// Put text on the clipboard. True if it worked.
+pub fn copy_text(text: &str) -> bool {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    let wide: Vec<u16> = text.replace("\r\n", "\n").replace('\n', "\r\n").encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        // Another program may have the clipboard open for a moment.
+        let mut opened = false;
+        for _ in 0..10 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        if !opened {
+            return false;
+        }
+        EmptyClipboard();
+        let bytes = wide.len() * 2;
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if mem.is_null() {
+            CloseClipboard();
+            return false;
+        }
+        let ptr = GlobalLock(mem) as *mut u16;
+        if ptr.is_null() {
+            GlobalFree(mem);
+            CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        GlobalUnlock(mem);
+        let ok = !SetClipboardData(CF_UNICODETEXT, mem as _).is_null();
+        if !ok {
+            GlobalFree(mem);
+        }
+        CloseClipboard();
+        ok
+    }
+}
+
+/// Start this tray app again after `delay` (an automatic update closes it, and the new version
+/// is in place by then). Uses a hidden command window that waits, then starts the app.
+pub fn reopen_later(delay: std::time::Duration) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(exe) = std::env::current_exe() else { return };
+    let secs = delay.as_secs().max(10);
+    // "timeout" needs a console; ping waits about a second per try.
+    let command = format!("ping -n {} 127.0.0.1 >nul & start \"\" \"{}\"", secs + 1, exe.display());
+    let result = std::process::Command::new("cmd.exe")
+        .arg("/c")
+        .raw_arg(&command)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    match result {
+        Ok(_) => log::info!("The tray app will reopen in about {secs} seconds."),
+        Err(e) => log::warn!("Couldn't arrange for the tray app to reopen: {e}"),
+    }
+}

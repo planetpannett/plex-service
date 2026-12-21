@@ -36,6 +36,11 @@ pub struct Shared {
     pub plex_update: Option<String>,
     pub plex_update_checked: Option<DateTime<Utc>>,
     pub plex_update_note: String,
+    /// Installing a new version of this app (the tray reopens itself afterwards).
+    pub app_updating: bool,
+    /// Home Assistant (MQTT) connection, for the Notifications page.
+    pub mqtt_status: String,
+    pub mqtt_ok: Option<bool>,
 }
 
 pub struct Core {
@@ -45,6 +50,7 @@ pub struct Core {
     pub shared: Mutex<Shared>,
     plex_tx: Mutex<Option<Sender<PlexCmd>>>,
     monitor_tx: Mutex<Option<Sender<crate::monitor::MonitorCmd>>>,
+    notify_tx: Mutex<Option<Sender<crate::notify::NotifyMsg>>>,
     events: Mutex<(u64, Vec<TrayEvent>)>,
     plex_outages: Mutex<Vec<PlexOutage>>,
     pub remote_outages: Mutex<Vec<RemoteOutage>>,
@@ -73,6 +79,7 @@ impl Core {
             shared: Mutex::new(Shared::default()),
             plex_tx: Mutex::new(None),
             monitor_tx: Mutex::new(None),
+            notify_tx: Mutex::new(None),
             events: Mutex::new((0, Vec::new())),
             plex_outages: Mutex::new(plex_outages),
             remote_outages: Mutex::new(remote_outages),
@@ -93,6 +100,7 @@ impl Core {
         *lock(&self.settings) = settings;
         log::info!("Settings saved.");
         self.send_plex(PlexCmd::SettingsChanged);
+        self.send_notify(crate::notify::NotifyMsg::SettingsChanged);
         Ok(())
     }
 
@@ -104,6 +112,14 @@ impl Core {
 
     pub fn set_monitor_sender(&self, tx: Sender<crate::monitor::MonitorCmd>) {
         *lock(&self.monitor_tx) = Some(tx);
+    }
+
+    pub fn set_notify_sender(&self, tx: Sender<crate::notify::NotifyMsg>) {
+        *lock(&self.notify_tx) = Some(tx);
+    }
+
+    pub fn send_notify(&self, msg: crate::notify::NotifyMsg) -> bool {
+        lock(&self.notify_tx).as_ref().map(|tx| tx.send(msg).is_ok()).unwrap_or(false)
     }
 
     pub fn send_plex(&self, cmd: PlexCmd) -> bool {
@@ -138,14 +154,26 @@ impl Core {
 
     // ------------------------------------------------------------ events for the tray
 
+    /// A notification: shown by the tray app on this PC and/or sent to Home Assistant, as the
+    /// Notifications page says for this kind.
     pub fn push_event(&self, kind: EventKind, title: &str, body: &str) {
-        let mut ev = lock(&self.events);
-        ev.0 += 1;
-        let seq = ev.0;
-        ev.1.push(TrayEvent { seq, kind, title: title.to_string(), body: body.to_string() });
-        if ev.1.len() > 50 {
-            let excess = ev.1.len() - 50;
-            ev.1.drain(..excess);
+        let (pc, ha) = self.settings().notifications.route(kind);
+        {
+            let mut ev = lock(&self.events);
+            ev.0 += 1;
+            let seq = ev.0;
+            ev.1.push(TrayEvent { seq, kind, title: title.to_string(), body: body.to_string(), pc });
+            if ev.1.len() > 50 {
+                let excess = ev.1.len() - 50;
+                ev.1.drain(..excess);
+            }
+        }
+        if ha {
+            self.send_notify(crate::notify::NotifyMsg::Event {
+                kind,
+                title: title.to_string(),
+                body: body.to_string(),
+            });
         }
     }
 
@@ -162,6 +190,7 @@ impl Core {
             (ev.0, events)
         };
         let last_down = lock(&self.plex_outages).last().cloned();
+        let maintenance_time = self.settings().optimise.schedule_time;
         StatusInfo {
             service_version: VERSION.to_string(),
             plex: s.plex,
@@ -181,6 +210,10 @@ impl Core {
             plex_update: s.plex_update,
             plex_update_checked: s.plex_update_checked,
             plex_update_note: s.plex_update_note,
+            maintenance_time,
+            app_updating: s.app_updating,
+            mqtt_status: s.mqtt_status,
+            mqtt_ok: s.mqtt_ok,
         }
     }
 
@@ -290,7 +323,7 @@ impl Core {
         if before != version {
             if !before.is_empty() {
                 log::info!("Plex Media Server was updated from {before} to {version}.");
-                self.push_event(EventKind::Plex, "Plex was updated", &format!("{before} → {version}"));
+                self.push_event(EventKind::Update, "Plex was updated", &format!("{before} → {version}"));
             }
             let _ = std::fs::write(&path, version);
         }

@@ -4,14 +4,21 @@
 //! runs the same thing in a console window until Enter is pressed.
 
 
+// Shared with the tray app: finding and downloading a newer release on GitHub.
+#[allow(dead_code)]
+#[path = "../../tray/src/app_update.rs"]
+mod app_update;
 mod aux_apps;
 mod state;
 mod drives;
 mod monitor;
+mod mqtt;
+mod notify;
 mod optimise;
 mod pipe;
 mod plex;
 mod plexapi;
+mod updater;
 
 use std::ffi::OsString;
 use std::sync::mpsc;
@@ -45,6 +52,11 @@ fn start_everything(console: bool) -> Running {
 
     let core = Core::new(data_dir);
 
+    let (notify_tx, notify_rx) = mpsc::channel();
+    core.set_notify_sender(notify_tx);
+    notify::spawn(core.clone(), notify_rx);
+    updater::note_start(&core);
+
     let (plex_tx, plex_rx) = mpsc::channel();
     core.set_plex_sender(plex_tx);
     let plex_thread = plex::Supervisor::spawn(core.clone(), plex_rx);
@@ -70,6 +82,12 @@ fn start_everything(console: bool) -> Running {
 /// Stop Plex cleanly. `progress` is called every few seconds while waiting.
 fn stop_everything(mut running: Running, mut progress: impl FnMut()) {
     log::info!("Plex Media Server Service stopping.");
+    // Tell Home Assistant the service is going away.
+    if running.core.settings().notifications.mqtt_enabled
+        && running.core.send_notify(notify::NotifyMsg::Stop)
+    {
+        std::thread::sleep(Duration::from_millis(1500));
+    }
     let (tx, rx) = mpsc::channel();
     if running.core.send_plex(PlexCmd::Shutdown { done: tx }) {
         // Plex gets 20 s to close by itself, plus time for helpers and auxiliary apps.
@@ -147,6 +165,11 @@ fn run_service() -> windows_service::Result<()> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Run by the installer when the app is removed: forget the stored account password.
+    if args.iter().any(|a| a.eq_ignore_ascii_case("--uninstall-cleanup")) {
+        let _ = win::delete_account_secret();
+        return;
+    }
     if args.iter().any(|a| a.eq_ignore_ascii_case("--console")) {
         let running = start_everything(true);
         println!("Running. Press Enter to stop.");

@@ -38,6 +38,26 @@ struct Choices {
     start_menu: bool,
 }
 
+/// Where install progress goes: the window, or nowhere (`--quiet`, run by the service for an
+/// automatic update).
+#[derive(Clone)]
+enum Ui {
+    Window(Weak<SetupWindow>),
+    Quiet,
+}
+
+impl Ui {
+    fn update(&self, f: impl FnOnce(SetupWindow) + Send + 'static) {
+        if let Ui::Window(w) = self {
+            let _ = w.upgrade_in_event_loop(f);
+        }
+    }
+
+    fn quiet(&self) -> bool {
+        matches!(self, Ui::Quiet)
+    }
+}
+
 fn line(label: &str, value: &str, tone: i32) -> StatusLine {
     StatusLine { label: label.into(), value: value.into(), tone }
 }
@@ -55,8 +75,11 @@ const STEP_INSTALL: usize = 3;
 const STEP_START: usize = 4;
 const STEP_REOPEN: usize = 5;
 
-fn set_step(ui: &Weak<SetupWindow>, index: usize, state: i32, text: Option<String>, time: Option<String>) {
-    let _ = ui.upgrade_in_event_loop(move |w| {
+fn set_step(ui: &Ui, index: usize, state: i32, text: Option<String>, time: Option<String>) {
+    if let (Ui::Quiet, Some(t)) = (ui, &text) {
+        log::info!("{t}");
+    }
+    ui.update(move |w| {
         let steps = w.get_steps();
         if let Some(mut row) = steps.row_data(index) {
             row.phase = state;
@@ -161,7 +184,8 @@ fn launch_tray(folder: &str) {
     let _ = std::process::Command::new(windir.join("explorer.exe")).arg(&exe).spawn();
 }
 
-fn run_install(ui: Weak<SetupWindow>, choices: Choices, found_trays: usize, upgrading: bool) {
+/// Returns true when the install worked.
+fn run_install(ui: Ui, choices: Choices, found_trays: usize, upgrading: bool) -> bool {
     // ".\\Administrator" → "PC-NAME\\Administrator": the installer can't look up the short form.
     let account = detect::full_account_name(&choices.account);
 
@@ -240,7 +264,7 @@ fn run_install(ui: Weak<SetupWindow>, choices: Choices, found_trays: usize, upgr
                 &command,
                 &setup_log(),
                 Box::new(move |fraction, text| {
-                    let _ = ui2.upgrade_in_event_loop(move |w| {
+                    ui2.update(move |w| {
                         if fraction >= 0.0 {
                             w.set_progress(0.15 + fraction * 0.7);
                         }
@@ -264,13 +288,13 @@ fn run_install(ui: Weak<SetupWindow>, choices: Choices, found_trays: usize, upgr
                 let _ = s.start::<&str>(&[]);
             }
         }
-        if found_trays > 0 {
+        if found_trays > 0 && !ui.quiet() {
             if let Some(dir) = detect::installed_product().map(|p| p.location).filter(|l| !l.is_empty()) {
                 launch_tray(&dir);
             }
         }
         let message = outcome.describe();
-        let _ = ui.upgrade_in_event_loop(move |w| {
+        ui.update(move |w| {
             w.set_success(false);
             w.set_finish_title(if upgrading { "The upgrade didn't finish".into() } else { "The install didn't finish".into() });
             w.set_finish_text(
@@ -280,14 +304,23 @@ fn run_install(ui: Weak<SetupWindow>, choices: Choices, found_trays: usize, upgr
             w.set_log_path(setup_log().to_string_lossy().to_string().into());
             w.set_page(3);
         });
-        return;
+        return false;
     }
     set_step(&ui, STEP_INSTALL, 2, Some(format!("Installed version {VERSION}")), Some(took(t)));
+    // Remember the service account's password (in Windows' protected store, for administrators
+    // only), so automatic updates can reinstall the service without asking for it.
+    if !ui.quiet() {
+        if detect::is_local_system(&account) || choices.password.is_empty() {
+            let _ = win::delete_account_secret();
+        } else if let Err(e) = win::store_account_secret(&account, &choices.password) {
+            log::warn!("Couldn't store the account for automatic updates: {e}");
+        }
+    }
 
     // 5. Service running?
     let t = Instant::now();
     set_step(&ui, STEP_START, 1, None, None);
-    let _ = ui.upgrade_in_event_loop(|w| w.set_progress(0.9));
+    ui.update(|w| w.set_progress(0.9));
     if !wait_for_state(ServiceState::Running, Duration::from_secs(20)) {
         if let Some(s) = open_service(ServiceAccess::START | ServiceAccess::QUERY_STATUS) {
             let _ = s.start::<&str>(&[]);
@@ -322,7 +355,10 @@ fn run_install(ui: Weak<SetupWindow>, choices: Choices, found_trays: usize, upgr
 
     // 6. Tray app
     let t = Instant::now();
-    if found_trays > 0 || choices.tray_signin {
+    if ui.quiet() {
+        // The tray apps reopen by themselves (they saw the service start this update).
+        set_step(&ui, STEP_REOPEN, 4, Some("Tray app reopens by itself".into()), None);
+    } else if found_trays > 0 || choices.tray_signin {
         set_step(&ui, STEP_REOPEN, 1, None, None);
         launch_tray(choices.folder.trim());
         set_step(&ui, STEP_REOPEN, 2, None, Some(took(t)));
@@ -347,7 +383,8 @@ fn run_install(ui: Weak<SetupWindow>, choices: Choices, found_trays: usize, upgr
     ];
     let elapsed = took(t);
     let _ = elapsed;
-    let _ = ui.upgrade_in_event_loop(move |w| {
+    let ok = service_ok;
+    ui.update(move |w| {
         w.set_progress(1.0);
         w.set_success(true);
         w.set_finish_title(
@@ -363,12 +400,17 @@ fn run_install(ui: Weak<SetupWindow>, choices: Choices, found_trays: usize, upgr
         w.set_results(ModelRc::new(VecModel::from(results)));
         w.set_page(3);
     });
+    ok
 }
 
 fn main() {
     let log_dir = std::env::temp_dir();
     pms_common::logger::init(&log_dir, "PlexServiceSetup", 3, false);
     log::info!("Setup {VERSION} starting.");
+
+    if std::env::args().skip(1).any(|a| a.eq_ignore_ascii_case("--quiet")) {
+        std::process::exit(quiet_upgrade());
+    }
 
     let ui = match SetupWindow::new() {
         Ok(w) => w,
@@ -409,7 +451,11 @@ fn main() {
 
     let mut rows = Vec::new();
     if let Some(p) = &found.product {
-        rows.push(line("Installed now", &format!("Plex Media Server Service {}", p.version), 3));
+        if upgrading {
+            rows.push(line("Version", &format!("{} → {VERSION}", p.version), 1));
+        } else {
+            rows.push(line("Installed now", &format!("Plex Media Server Service {}", p.version), 3));
+        }
     }
     if found.service.exists {
         rows.push(line(
@@ -494,6 +540,12 @@ fn main() {
     ui.set_folder(default_folder.trim_end_matches('\\').into());
     let account = detect::default_account(&found.service);
     ui.set_local_system(detect::is_local_system(&account));
+    // Fill in the password remembered from last time, if it's for the same account.
+    if let Some((saved_account, password)) = win::read_account_secret() {
+        if detect::full_account_name(&saved_account).eq_ignore_ascii_case(&account) {
+            ui.set_password(password.into());
+        }
+    }
     ui.set_account(account.into());
     ui.set_tray_signin(true);
     ui.set_start_menu(true);
@@ -610,7 +662,9 @@ fn main() {
                             Ok(()) => {
                                 w.set_page(2);
                                 w.set_progress(0.05);
-                                std::thread::spawn(move || run_install(weak2, choices, found_trays, upgrading || repairing));
+                                std::thread::spawn(move || {
+                                    run_install(Ui::Window(weak2), choices, found_trays, upgrading || repairing);
+                                });
                             }
                             Err(e) => w.set_options_error(e.into()),
                         }
@@ -650,4 +704,60 @@ fn main() {
         log::error!("Setup window error: {e}");
     }
     drop(timer);
+}
+
+/// `Setup.exe --quiet`: upgrade the installed version without any window, keeping its folder,
+/// options and service account. Run by the service for automatic updates. Returns the exit code.
+fn quiet_upgrade() -> i32 {
+    let Some(product) = detect::installed_product() else {
+        log::error!("Quiet upgrade: no earlier version is installed.");
+        return 2;
+    };
+    if detect::compare_versions(&product.version, VERSION) != std::cmp::Ordering::Less {
+        log::info!("Quiet upgrade: {} is installed already, nothing to do.", product.version);
+        return 0;
+    }
+    let service = detect::service_info();
+    let account = detect::default_account(&service);
+    let password = if detect::is_local_system(&account) {
+        String::new()
+    } else {
+        match win::read_account_secret() {
+            Some((saved, password)) if detect::full_account_name(&saved).eq_ignore_ascii_case(&account) => password,
+            _ => {
+                log::error!(
+                    "Quiet upgrade: the password for {account} isn't stored. Run Setup by hand once so automatic updates can work."
+                );
+                return 3;
+            }
+        }
+    };
+    if let Err(e) = detect::check_logon(&account, &password) {
+        log::error!("Quiet upgrade: the stored password for {account} didn't work: {e}");
+        return 4;
+    }
+    let tray_signin = win::reg_get_string(
+        win::Hive::CurrentUser,
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+        "PlexServiceTray",
+    )
+    .is_some();
+    let start_menu =
+        win::reg_get_dword(win::Hive::LocalMachine, r"Software\Plex Service", "StartMenuShortcut").is_some();
+    let folder = if product.location.trim().is_empty() {
+        let pf = std::env::var("ProgramW6432").unwrap_or_else(|_| r"C:\Program Files".into());
+        format!(r"{pf}\Plex Service")
+    } else {
+        product.location.trim_end_matches('\\').to_string()
+    };
+    log::info!("Quiet upgrade: {} → {VERSION} in {folder}, service account {account}.", product.version);
+    let choices = Choices { folder, account, password, tray_signin, start_menu };
+    let trays = detect::tray_count();
+    if run_install(Ui::Quiet, choices, trays, true) {
+        log::info!("Quiet upgrade finished.");
+        0
+    } else {
+        log::error!("Quiet upgrade failed; Windows Installer put the old version back.");
+        1
+    }
 }

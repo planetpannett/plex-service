@@ -13,11 +13,12 @@
 //!    so plex.tv isn't hammered (it rate-limits with HTTP 429).
 //!  - The tray's Retry button has a 2-minute cooldown.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
 use pms_common::{EventKind, FixAttempt, PlexState, RemoteOutage, RemoteState, Resolution, Settings};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,12 @@ const WAITING_LIMIT_MINS: i64 = 10;
 const TOGGLE_AFTER_RETRY_MINS: i64 = 5;
 const MANUAL_RETRY_COOLDOWN_SECS: i64 = 120;
 const STATE_FILE: &str = "RemoteAccessState.json";
+/// Watchdog: an answer slower than this counts as "very slow".
+const SLOW_ANSWER: Duration = Duration::from_secs(10);
+/// Watchdog: the transcoder counts as busy when it uses at least half of one CPU core.
+const TRANSCODER_BUSY_CORES: f64 = 0.5;
+const TRANSCODER_EVERY: Duration = Duration::from_secs(60);
+const TRANSCODER_NAMES: &[&str] = &["Plex Transcoder", "PlexTranscoder", "PlexNewTranscoder"];
 
 pub enum MonitorCmd {
     CheckNow,
@@ -54,6 +61,8 @@ enum Fix {
 #[serde(rename_all = "PascalCase", default)]
 struct Persisted {
     turned_off_by_service_at: Option<DateTime<Utc>>,
+    /// The Monday the last weekly summary covered up to.
+    last_weekly_summary: Option<DateTime<Utc>>,
 }
 
 pub struct Monitor {
@@ -72,6 +81,12 @@ pub struct Monitor {
     /// Public IP address Plex reported the last time remote access worked, and right now.
     last_good_ip: String,
     current_ip: String,
+    // Watchdog
+    slow_since: Option<Instant>,
+    transcoder_cpu: HashMap<u32, u64>,
+    transcoder_sampled: Option<Instant>,
+    transcoder_busy_since: Option<Instant>,
+    watchdog_waiting_logged: bool,
 }
 
 /// What Plex's account status means. Pure, so it can be tested.
@@ -142,6 +157,11 @@ impl Monitor {
                     persisted,
                     last_good_ip: String::new(),
                     current_ip: String::new(),
+                    slow_since: None,
+                    transcoder_cpu: HashMap::new(),
+                    transcoder_sampled: None,
+                    transcoder_busy_since: None,
+                    watchdog_waiting_logged: false,
                 };
                 m.run(rx);
             })
@@ -223,10 +243,20 @@ impl Monitor {
             self.check_plex_update();
         }
 
-        if settings.health_check_enabled && settled && due(self.last_health, HEALTH_EVERY) {
+        if (settings.health_check_enabled || settings.watchdog_enabled) && settled && due(self.last_health, HEALTH_EVERY) {
             self.last_health = Some(Instant::now());
-            self.check_health();
+            self.check_health(&settings);
         }
+        if settings.watchdog_enabled && settled {
+            if due(self.transcoder_sampled, TRANSCODER_EVERY) {
+                self.check_transcoder(&settings);
+            }
+        } else {
+            self.slow_since = None;
+            self.transcoder_busy_since = None;
+            self.transcoder_sampled = None;
+        }
+        self.maybe_weekly_summary(&settings);
 
         if !settings.remote_access_monitor_enabled {
             self.set_state(RemoteState::NotMonitoring, String::new(), &settings);
@@ -302,7 +332,7 @@ impl Monitor {
         let before = lock(&self.core.shared).plex_update.clone();
         if found.is_some() && found != before {
             if let Some(v) = &found {
-                self.core.push_event(EventKind::Plex, "Plex update available", &format!("Version {v} can be installed."));
+                self.core.push_event(EventKind::Update, "Plex update available", &format!("Version {v} can be installed."));
             }
         }
         self.core.update_shared(|s| {
@@ -314,14 +344,21 @@ impl Monitor {
 
     // ------------------------------------------------------------ health
 
-    fn check_health(&mut self) {
-        match self.api.identity() {
+    fn check_health(&mut self, settings: &Settings) {
+        let asked = Instant::now();
+        let answer = self.api.identity();
+        let took = asked.elapsed();
+        match answer {
             Ok(()) => {
                 if self.health_misses > 0 {
                     log::info!("Plex is answering again.");
                 }
                 self.health_misses = 0;
+                if settings.watchdog_enabled {
+                    self.watch_slow_answers(settings, took);
+                }
             }
+            Err(_) if !settings.health_check_enabled => {}
             Err(e) => {
                 self.health_misses += 1;
                 log::warn!(
@@ -335,6 +372,147 @@ impl Monitor {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------ watchdog
+
+    /// Plex answers, but very slowly: restart it once that has gone on for the set time.
+    fn watch_slow_answers(&mut self, settings: &Settings, took: Duration) {
+        if took < SLOW_ANSWER {
+            if self.slow_since.take().is_some() {
+                log::info!("Watchdog: Plex is answering quickly again ({} ms).", took.as_millis());
+            }
+            return;
+        }
+        let since = *self.slow_since.get_or_insert_with(Instant::now);
+        log::warn!(
+            "Watchdog: Plex took {:.1} s to answer (slow for {} min so far).",
+            took.as_secs_f64(),
+            since.elapsed().as_secs() / 60
+        );
+        let limit = Duration::from_secs(settings.watchdog_slow_minutes.max(1) as u64 * 60);
+        if since.elapsed() >= limit {
+            let detail = format!("slow to answer for {} minutes", since.elapsed().as_secs() / 60);
+            if self.watchdog_restart(settings, StopReason::WatchdogSlow, &detail) {
+                self.slow_since = None;
+            }
+        }
+    }
+
+    /// A transcoder that keeps working hard when nobody is watching and Plex has no background
+    /// jobs is stuck: restart Plex once that has gone on for the set time.
+    fn check_transcoder(&mut self, settings: &Settings) {
+        let now = Instant::now();
+        let pids: Vec<u32> = pms_common::win::list_processes()
+            .into_iter()
+            .filter(|p| {
+                let name = p.name.to_ascii_lowercase();
+                let name = name.trim_end_matches(".exe");
+                TRANSCODER_NAMES.iter().any(|t| t.to_ascii_lowercase() == name)
+            })
+            .map(|p| p.pid)
+            .collect();
+        let mut used: u64 = 0;
+        let mut samples = HashMap::new();
+        for pid in pids {
+            if let Some(t) = pms_common::win::process_cpu_time(pid) {
+                if let Some(before) = self.transcoder_cpu.get(&pid) {
+                    used += t.saturating_sub(*before);
+                }
+                samples.insert(pid, t);
+            }
+        }
+        let elapsed = self.transcoder_sampled.map(|t| now - t);
+        self.transcoder_cpu = samples;
+        self.transcoder_sampled = Some(now);
+        let Some(elapsed) = elapsed.filter(|e| e.as_secs_f64() > 1.0) else { return };
+        // CPU time is counted in 100-nanosecond steps.
+        let cores = used as f64 / 10_000_000.0 / elapsed.as_secs_f64();
+
+        let (watching, task) = {
+            let s = lock(&self.core.shared);
+            (s.watching, s.task.is_some())
+        };
+        let mut stuck = cores >= TRANSCODER_BUSY_CORES && watching == Some(0) && !task;
+        if stuck {
+            // Plex's own jobs (optimising versions, intro detection, sync, recordings) use the
+            // transcoder too, and so do transcodes it lists itself: those aren't stuck.
+            stuck = match plex::token() {
+                Some(t) => {
+                    let jobs = self.api.activities(&t).map(|l| l.len()).unwrap_or(1);
+                    let transcodes = self.api.transcode_sessions(&t).unwrap_or(1);
+                    jobs == 0 && transcodes == 0
+                }
+                None => false,
+            };
+        }
+        if !stuck {
+            if self.transcoder_busy_since.take().is_some() {
+                log::info!("Watchdog: the transcoder has settled down.");
+            }
+            return;
+        }
+        let since = *self.transcoder_busy_since.get_or_insert_with(|| {
+            log::warn!(
+                "Watchdog: the transcoder is using {:.0}% of a CPU core with nobody watching and no Plex jobs running.",
+                cores * 100.0
+            );
+            now
+        });
+        let limit = Duration::from_secs(settings.watchdog_transcoder_minutes.max(2) as u64 * 60);
+        if since.elapsed() >= limit {
+            let detail = format!("transcoder busy for {} minutes with nobody watching", since.elapsed().as_secs() / 60);
+            if self.watchdog_restart(settings, StopReason::WatchdogTranscoder, &detail) {
+                self.transcoder_busy_since = None;
+            }
+        }
+    }
+
+    /// Restart Plex for the watchdog, unless someone is watching and that should wait.
+    /// True if the restart was asked for.
+    fn watchdog_restart(&mut self, settings: &Settings, reason: StopReason, detail: &str) -> bool {
+        let watching = lock(&self.core.shared).watching.unwrap_or(0);
+        if settings.watchdog_wait_for_viewers && watching > 0 {
+            if !self.watchdog_waiting_logged {
+                log::warn!("Watchdog: Plex needs a restart ({detail}), waiting for {watching} watching to finish.");
+                self.watchdog_waiting_logged = true;
+            }
+            return false;
+        }
+        self.watchdog_waiting_logged = false;
+        log::warn!("Watchdog: restarting Plex ({detail}).");
+        self.core.send_plex(PlexCmd::Restart { reason });
+        true
+    }
+
+    // ------------------------------------------------------------ weekly summary
+
+    /// Every Monday at 09:00 (or the first time the service is up after it), sum up last week.
+    fn maybe_weekly_summary(&mut self, settings: &Settings) {
+        if !settings.remote_weekly_summary || !settings.remote_access_monitor_enabled {
+            return;
+        }
+        let now = Local::now();
+        let back = now.weekday().num_days_from_monday() as i64;
+        let Some(naive) = (now.date_naive() - chrono::Duration::days(back)).and_hms_opt(9, 0, 0) else { return };
+        let Some(mut slot) = Local.from_local_datetime(&naive).earliest() else { return };
+        if slot > now {
+            slot -= chrono::Duration::days(7);
+        }
+        let slot = slot.with_timezone(&Utc);
+        if self.persisted.last_weekly_summary.map(|l| l >= slot).unwrap_or(false) {
+            return;
+        }
+        self.persisted.last_weekly_summary = Some(slot);
+        self.save_persisted();
+        // Too late to be useful (the PC was off for days): wait for next week.
+        if (Utc::now() - slot).num_hours() >= 48 {
+            return;
+        }
+        let outages = lock(&self.core.remote_outages).clone();
+        let summary = pms_common::summary::weekly_summary(&outages, slot);
+        log::info!("Weekly summary: {} — {}", summary.title, summary.body);
+        self.core.push_event(EventKind::Weekly, &summary.title, &summary.body);
     }
 
     // ------------------------------------------------------------ remote access

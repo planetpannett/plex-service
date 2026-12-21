@@ -436,3 +436,145 @@ pub fn set_event(h: &OwnedHandle, on: bool) {
         }
     }
 }
+
+// ---------------------------------------------------------------- process CPU time
+
+/// CPU time (user + kernel) a process has used so far, in 100-nanosecond units.
+pub fn process_cpu_time(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let h: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut created: FILETIME = std::mem::zeroed();
+        let mut exited: FILETIME = std::mem::zeroed();
+        let mut kernel: FILETIME = std::mem::zeroed();
+        let mut user: FILETIME = std::mem::zeroed();
+        let ok = GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+        CloseHandle(h);
+        if !ok {
+            return None;
+        }
+        let ft = |f: &FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+        Some(ft(&kernel) + ft(&user))
+    }
+}
+
+// ---------------------------------------------------------------- stored secrets
+
+/// Windows' protected store for secrets (LSA private data). "L$" keys can only be read on this
+/// PC, by administrators and SYSTEM.
+mod lsa {
+    use super::wide;
+    use windows_sys::Win32::Foundation::UNICODE_STRING;
+    use windows_sys::Win32::Security::Authentication::Identity::{
+        LsaClose, LsaFreeMemory, LsaNtStatusToWinError, LsaOpenPolicy, LsaRetrievePrivateData, LsaStorePrivateData,
+        LSA_OBJECT_ATTRIBUTES,
+    };
+
+    const POLICY_GET_PRIVATE_INFORMATION: u32 = 0x0000_0004;
+    const POLICY_CREATE_SECRET: u32 = 0x0000_0020;
+
+    fn unicode(buf: &mut [u16]) -> UNICODE_STRING {
+        // Length in bytes, without the terminating null.
+        let chars = buf.len().saturating_sub(1);
+        UNICODE_STRING {
+            Length: (chars * 2) as u16,
+            MaximumLength: (buf.len() * 2) as u16,
+            Buffer: buf.as_mut_ptr(),
+        }
+    }
+
+    fn error(status: i32) -> String {
+        let code = unsafe { LsaNtStatusToWinError(status) };
+        std::io::Error::from_raw_os_error(code as i32).to_string()
+    }
+
+    struct Policy(*mut core::ffi::c_void);
+
+    impl Drop for Policy {
+        fn drop(&mut self) {
+            unsafe {
+                LsaClose(self.0 as _);
+            }
+        }
+    }
+
+    fn open(access: u32) -> Result<Policy, String> {
+        unsafe {
+            let attrs: LSA_OBJECT_ATTRIBUTES = std::mem::zeroed();
+            let mut handle = std::mem::zeroed();
+            let status = LsaOpenPolicy(std::ptr::null(), &attrs, access, &mut handle);
+            if status != 0 {
+                return Err(error(status));
+            }
+            Ok(Policy(handle as _))
+        }
+    }
+
+    /// Store `value` under `key`, or delete it when `value` is None.
+    pub fn store(key: &str, value: Option<&str>) -> Result<(), String> {
+        let policy = open(POLICY_CREATE_SECRET)?;
+        let mut k = wide(key);
+        let key_us = unicode(&mut k);
+        let mut v = wide(value.unwrap_or(""));
+        let value_us = unicode(&mut v);
+        let data: *const UNICODE_STRING = if value.is_some() { &value_us } else { std::ptr::null() };
+        let status = unsafe { LsaStorePrivateData(policy.0 as _, &key_us as *const UNICODE_STRING as *const _, data as *const _) };
+        // Deleting one that isn't there (STATUS_OBJECT_NAME_NOT_FOUND) is fine.
+        if status != 0 && !(value.is_none() && status as u32 == 0xC000_0034) {
+            return Err(error(status));
+        }
+        Ok(())
+    }
+
+    pub fn read(key: &str) -> Option<String> {
+        let policy = open(POLICY_GET_PRIVATE_INFORMATION).ok()?;
+        let mut k = wide(key);
+        let key_us = unicode(&mut k);
+        let mut out: *mut UNICODE_STRING = std::ptr::null_mut();
+        unsafe {
+            let status = LsaRetrievePrivateData(
+                policy.0 as _,
+                &key_us as *const UNICODE_STRING as *const _,
+                &mut out as *mut *mut UNICODE_STRING as *mut _,
+            );
+            if status != 0 || out.is_null() {
+                return None;
+            }
+            let us = &*out;
+            let len = (us.Length / 2) as usize;
+            let text = if us.Buffer.is_null() {
+                String::new()
+            } else {
+                String::from_utf16_lossy(std::slice::from_raw_parts(us.Buffer, len))
+            };
+            LsaFreeMemory(out as _);
+            Some(text)
+        }
+    }
+}
+
+/// Key Setup keeps the service account's password under, so automatic updates can reinstall
+/// the service without asking. Removed when the app is uninstalled.
+pub const ACCOUNT_SECRET: &str = "L$PlexMediaServerServiceAccount";
+
+/// Remember the service account and its password (administrators only).
+pub fn store_account_secret(account: &str, password: &str) -> Result<(), String> {
+    let text = serde_json::json!({ "Account": account, "Password": password }).to_string();
+    lsa::store(ACCOUNT_SECRET, Some(&text))
+}
+
+/// (account, password) remembered by Setup.
+pub fn read_account_secret() -> Option<(String, String)> {
+    let text = lsa::read(ACCOUNT_SECRET)?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some((v["Account"].as_str()?.to_string(), v["Password"].as_str()?.to_string()))
+}
+
+pub fn delete_account_secret() -> Result<(), String> {
+    lsa::store(ACCOUNT_SECRET, None)
+}

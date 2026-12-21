@@ -29,6 +29,19 @@ const LIBRARY_DB: &str = "com.plexapp.plugins.library.db";
 const BLOBS_DB: &str = "com.plexapp.plugins.library.blobs.db";
 const PREFS_FILE: &str = "Preferences.xml";
 const REG_FILE: &str = "PlexSettings.reg";
+/// Details written next to each backup (new in 2.0.2).
+const MANIFEST_FILE: &str = "backup.json";
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct Manifest {
+    reason: String,
+    plex_version: String,
+    db_size: u64,
+    blobs_size: u64,
+    includes_settings: bool,
+    integrity_ok: Option<bool>,
+}
 /// Wait this long for playback to finish before giving up on a deep clean.
 const WAIT_FOR_VIEWERS: Duration = Duration::from_secs(30 * 60);
 /// A scheduled run may start up to this long after its time (waiting for viewers to finish).
@@ -162,6 +175,7 @@ pub fn info(core: &Core) -> OptimiseInfo {
         watching,
         backup_dir: backups_root(core).to_string_lossy().to_string(),
         default_backup_dir: core.data_dir.join(BACKUP_DIR).to_string_lossy().to_string(),
+        plex_version: lock(&core.shared).plex_version.clone(),
     }
 }
 
@@ -180,10 +194,27 @@ fn list_backups(core: &Core) -> Vec<BackupInfo> {
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.path().is_dir())
-                .map(|e| BackupInfo {
-                    name: e.file_name().to_string_lossy().to_string(),
-                    created: e.metadata().ok().and_then(|m| m.created().ok()).map(DateTime::<Utc>::from),
-                    size: pms_common::win::dir_size(&e.path()),
+                .map(|e| {
+                    let dir = e.path();
+                    let m: Manifest = read_json(&dir.join(MANIFEST_FILE)).unwrap_or_else(|| Manifest {
+                        // Backups from before 2.0.2 were all taken before a deep clean.
+                        reason: "before deep clean".into(),
+                        db_size: file_size(&dir.join(LIBRARY_DB)),
+                        blobs_size: file_size(&dir.join(BLOBS_DB)),
+                        includes_settings: dir.join(PREFS_FILE).exists() || dir.join(REG_FILE).exists(),
+                        ..Default::default()
+                    });
+                    BackupInfo {
+                        name: e.file_name().to_string_lossy().to_string(),
+                        created: e.metadata().ok().and_then(|m| m.created().ok()).map(DateTime::<Utc>::from),
+                        size: pms_common::win::dir_size(&dir),
+                        reason: m.reason,
+                        plex_version: m.plex_version,
+                        db_size: m.db_size,
+                        blobs_size: m.blobs_size,
+                        includes_settings: m.includes_settings,
+                        integrity_ok: m.integrity_ok,
+                    }
                 })
                 .collect()
         })
@@ -229,6 +260,8 @@ fn run_tasks(core: &Arc<Core>, tasks: &[OptimiseTask], trigger: &str) {
     let mut ok = true;
     let mut deep = false;
     let mut stopped_secs = None;
+    let mut db_after = None;
+    let mut integrity = None;
 
     for task in tasks {
         let result = match task {
@@ -255,12 +288,19 @@ fn run_tasks(core: &Arc<Core>, tasks: &[OptimiseTask], trigger: &str) {
             OptimiseTask::DeepClean => {
                 deep = true;
                 match deep_clean(core, &api) {
-                    Ok((text, secs, saved)) => {
+                    Ok((text, secs, saved, after)) => {
                         stopped_secs = Some(secs);
                         freed += saved;
+                        db_after = Some(after);
+                        integrity = Some(true);
                         Ok(text)
                     }
-                    Err(e) => Err(e),
+                    Err(e) => {
+                        if e.contains(" is damaged") {
+                            integrity = Some(false);
+                        }
+                        Err(e)
+                    }
                 }
             }
         };
@@ -289,6 +329,8 @@ fn run_tasks(core: &Arc<Core>, tasks: &[OptimiseTask], trigger: &str) {
         deep_clean: deep,
         plex_stopped_secs: stopped_secs,
         ok,
+        db_size_after: db_after,
+        integrity_ok: integrity,
     });
     save_history(core, &mut h);
     core.push_event(
@@ -459,7 +501,9 @@ fn db_files(dir: &Path, db: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-fn backup(core: &Core, dbs: &Path) -> Result<PathBuf, String> {
+/// Copy the databases and Plex's settings to a new backup folder. `prune` deletes the oldest
+/// backups beyond the number to keep.
+fn backup(core: &Core, dbs: &Path, reason: &str, prune: bool) -> Result<PathBuf, String> {
     let name = Local::now().format("%Y-%m-%d_%H%M%S").to_string();
     let dest = backups_root(core).join(&name);
     std::fs::create_dir_all(&dest).map_err(|e| format!("couldn't create the backup folder: {e}"))?;
@@ -488,10 +532,23 @@ fn backup(core: &Core, dbs: &Path) -> Result<PathBuf, String> {
         Ok(out) => log::warn!("Couldn't back up Plex's registry settings: {}", String::from_utf8_lossy(&out.stderr).trim()),
         Err(e) => log::warn!("Couldn't back up Plex's registry settings: {e}"),
     }
+    let manifest = Manifest {
+        reason: reason.to_string(),
+        plex_version: lock(&core.shared).plex_version.clone(),
+        db_size: file_size(&dest.join(LIBRARY_DB)),
+        blobs_size: file_size(&dest.join(BLOBS_DB)),
+        includes_settings: dest.join(PREFS_FILE).exists() || dest.join(REG_FILE).exists(),
+        integrity_ok: None,
+    };
+    if let Err(e) = write_json(&dest.join(MANIFEST_FILE), &manifest) {
+        log::warn!("Couldn't write the backup's details: {e}");
+    }
     // Keep only the newest N backups.
-    let keep = core.settings().optimise.backups_to_keep.max(1) as usize;
-    for old in list_backups(core).into_iter().skip(keep) {
-        let _ = std::fs::remove_dir_all(backups_root(core).join(&old.name));
+    if prune {
+        let keep = core.settings().optimise.backups_to_keep.max(1) as usize;
+        for old in list_backups(core).into_iter().skip(keep) {
+            let _ = std::fs::remove_dir_all(backups_root(core).join(&old.name));
+        }
     }
     Ok(dest)
 }
@@ -531,8 +588,16 @@ fn restore_plex_settings(from: &Path) {
     }
 }
 
-/// (summary, seconds Plex was stopped, bytes saved)
-fn deep_clean(core: &Arc<Core>, api: &PlexApi) -> Result<(String, u64, u64), String> {
+/// Note the integrity check's result in a backup's details.
+fn set_backup_integrity(dir: &Path, ok: bool) {
+    let path = dir.join(MANIFEST_FILE);
+    let mut m: Manifest = read_json(&path).unwrap_or_default();
+    m.integrity_ok = Some(ok);
+    let _ = write_json(&path, &m);
+}
+
+/// (summary, seconds Plex was stopped, bytes saved, library database size afterwards)
+fn deep_clean(core: &Arc<Core>, api: &PlexApi) -> Result<(String, u64, u64, u64), String> {
     let sqlite = sqlite_path(core).ok_or("Plex's SQLite tool (Plex SQLite.exe) wasn't found next to Plex")?;
     let dbs = databases_dir();
     let lib = dbs.join(LIBRARY_DB);
@@ -578,7 +643,7 @@ fn deep_clean(core: &Arc<Core>, api: &PlexApi) -> Result<(String, u64, u64), Str
     let result = (|| -> Result<String, String> {
         let backup_dir = if backup_on {
             set_task(core, Some("Deep clean: backing up the database".into()));
-            Some(backup(core, &dbs)?)
+            Some(backup(core, &dbs, "before deep clean", true)?)
         } else {
             log::info!("Deep clean: backups are turned off, none taken.");
             None
@@ -595,6 +660,9 @@ fn deep_clean(core: &Arc<Core>, api: &PlexApi) -> Result<(String, u64, u64), Str
             }
             set_task(core, Some(format!("Deep clean: checking {db} for damage")));
             let check = run_sqlite(&sqlite, &path, "PRAGMA integrity_check;", false)?;
+            if let Some(b) = &backup_dir {
+                set_backup_integrity(b, check.trim() == "ok");
+            }
             if check.trim() != "ok" {
                 let first = check.lines().next().unwrap_or("").to_string();
                 return Err(format!(
@@ -640,6 +708,7 @@ fn deep_clean(core: &Arc<Core>, api: &PlexApi) -> Result<(String, u64, u64), Str
 
     let after = file_size(&lib) + file_size(&dbs.join(BLOBS_DB));
     let saved = before.saturating_sub(after);
+    let lib_after = file_size(&lib);
     Ok((
         format!(
             "deep clean · database {} → {} · Plex stopped {}",
@@ -649,6 +718,7 @@ fn deep_clean(core: &Arc<Core>, api: &PlexApi) -> Result<(String, u64, u64), Str
         ),
         secs,
         saved,
+        lib_after,
     ))
 }
 
@@ -673,7 +743,16 @@ pub fn restore(core: &Arc<Core>, name: &str) -> Result<(), String> {
     std::thread::spawn(move || {
         let was_running = core2.plex_state() == PlexState::Running;
         let result = stop_plex(&core2, StopReason::Restore).and_then(|_| {
-            restore_files(&from, &databases_dir())?;
+            // Keep what's there now, so the restore can be undone. Not pruned: that could
+            // delete the backup being restored.
+            set_task(&core2, Some("Restoring: backing up the current database first".into()));
+            let dbs = databases_dir();
+            match backup(&core2, &dbs, "before restoring a backup", false) {
+                Ok(d) => log::info!("Current database backed up to {} before restoring.", d.display()),
+                Err(e) => return Err(format!("couldn't back up the current database first, so nothing was restored: {e}")),
+            }
+            set_task(&core2, Some("Restoring a database backup".into()));
+            restore_files(&from, &dbs)?;
             restore_plex_settings(&from);
             Ok(())
         });
@@ -720,6 +799,7 @@ pub fn spawn_scheduler(core: Arc<Core>) {
             std::thread::sleep(Duration::from_secs(60));
             schedule_tick(&core);
             update_tick(&core);
+            crate::updater::tick(&core);
         })
         .ok();
 }
@@ -822,6 +902,6 @@ pub fn install_plex_update(core: &Core, version: &str, how: &str) -> Result<(), 
         log::warn!("{msg}");
         msg
     })?;
-    core.push_event(EventKind::Plex, "Updating Plex", &format!("Installing version {version}."));
+    core.push_event(EventKind::Update, "Updating Plex", &format!("Installing version {version}."));
     Ok(())
 }

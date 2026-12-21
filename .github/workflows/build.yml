@@ -35,6 +35,10 @@ jobs:
         shell: pwsh
         run: ./build.ps1
 
+      - name: Run the tests
+        shell: pwsh
+        run: cargo test --release -p pms_common -p plex_service -p plex_service_tray
+
       - name: Read the version
         id: ver
         shell: pwsh

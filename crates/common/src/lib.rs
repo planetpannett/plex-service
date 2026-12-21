@@ -4,6 +4,7 @@ pub mod ipc;
 pub mod logger;
 pub mod model;
 pub mod settings;
+pub mod summary;
 pub mod win;
 
 pub use model::*;

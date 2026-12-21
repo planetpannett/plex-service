@@ -226,6 +226,13 @@ impl PlexApi {
         Some(list)
     }
 
+    /// Transcodes Plex knows about (playback, downloads, optimising, recordings).
+    pub fn transcode_sessions(&self, token: &str) -> Option<usize> {
+        let xml = self.get("/transcode/sessions", Some(token)).ok()?;
+        let doc = roxmltree::Document::parse(&xml).ok()?;
+        Some(doc.descendants().filter(|n| n.has_tag_name("TranscodeSession")).count())
+    }
+
     /// What's playing: who, what, on which device, and whether it's being transcoded.
     pub fn sessions_detail(&self, token: &str) -> Option<Vec<pms_common::SessionInfo>> {
         let xml = self.get("/status/sessions", Some(token)).ok()?;

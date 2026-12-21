@@ -45,6 +45,10 @@ pub enum Msg {
     AppUpdate { result: Result<Option<app_update::Release>, String>, manual: bool },
     /// The new Setup has been downloaded (or the download failed).
     AppUpdateReady(Result<std::path::PathBuf, String>),
+    /// Answer to "Send test" on the Notifications page.
+    NotifyTest(Result<String, String>),
+    /// Text for "Copy diagnostics".
+    Diagnostics(String),
     Error(String),
 }
 
@@ -250,7 +254,7 @@ impl App {
         match result {
             Ok(st) => {
                 if self.seen_first_status && self.tray_settings.notify {
-                    for ev in &st.events {
+                    for ev in st.events.iter().filter(|e| e.pc) {
                         platform::notify(&ev.title, &ev.body);
                     }
                 }
@@ -321,6 +325,8 @@ impl App {
 
         f.set_watching(st.map(|s| s.sessions.len() as i32).unwrap_or(0));
         f.set_plex_update(st.and_then(|s| s.plex_update.clone()).unwrap_or_default().into());
+        f.set_app_update(self.app_update.newer.as_ref().map(|r| r.version.clone()).unwrap_or_default().into());
+        f.set_app_downloading(self.app_update.downloading);
     }
 
     // ------------------------------------------------------------ flyout
@@ -454,6 +460,10 @@ impl App {
         if let Some(ev) = &self.exit_event {
             if win::event_is_set(ev) {
                 log::info!("Asked to close (Plex Media Server Service is being upgraded).");
+                // An automatic update closes the tray with nobody there to open it again.
+                if self.status.as_ref().map(|s| s.app_updating).unwrap_or(false) {
+                    platform::reopen_later(Duration::from_secs(150));
+                }
                 let _ = slint::quit_event_loop();
             }
         }
@@ -550,6 +560,12 @@ fn wire_flyout(app: &Rc<RefCell<App>>) {
     flyout.on_install_update(move || {
         if let Some(a) = a.upgrade() {
             install_update(&a);
+        }
+    });
+    let a = Rc::downgrade(app);
+    flyout.on_install_app_update(move || {
+        if let Some(a) = a.upgrade() {
+            a.borrow_mut().install_app_update();
         }
     });
     let a = Rc::downgrade(app);
@@ -768,6 +784,7 @@ impl App {
             }
         }
         settings_ui::show_app_update(self);
+        self.refresh_flyout();
     }
 
     /// Download the new Setup, then run it.
@@ -779,6 +796,7 @@ impl App {
         self.app_update.downloading = true;
         self.app_update.note.clear();
         settings_ui::show_app_update(self);
+        self.refresh_flyout();
         background(&self.tx, move || Some(Msg::AppUpdateReady(app_update::download(&rel))));
     }
 
@@ -799,5 +817,6 @@ impl App {
             }
         }
         settings_ui::show_app_update(self);
+        self.refresh_flyout();
     }
 }

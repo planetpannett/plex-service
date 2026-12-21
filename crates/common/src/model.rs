@@ -226,9 +226,47 @@ pub struct SessionInfo {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventKind {
+    /// Plex stopped or restarted (by itself, by the watchdog, or for an update).
     Plex,
     RemoteAccess,
     Optimise,
+    /// The weekly remote access summary.
+    Weekly,
+    /// Library folders offline at start-up.
+    Folders,
+    /// Plex or this app: an update is available or was installed.
+    Update,
+    /// "Send test" on the Notifications page.
+    Test,
+}
+
+impl EventKind {
+    /// The name Home Assistant sees as the event type.
+    pub fn key(self) -> &'static str {
+        match self {
+            EventKind::Plex => "plex",
+            EventKind::RemoteAccess => "remote_access",
+            EventKind::Optimise => "optimise",
+            EventKind::Weekly => "weekly_summary",
+            EventKind::Folders => "library_folders",
+            EventKind::Update => "update",
+            EventKind::Test => "test",
+        }
+    }
+
+    pub const ALL: [EventKind; 7] = [
+        EventKind::Plex,
+        EventKind::RemoteAccess,
+        EventKind::Optimise,
+        EventKind::Weekly,
+        EventKind::Folders,
+        EventKind::Update,
+        EventKind::Test,
+    ];
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Something the tray may show as a notification.
@@ -238,6 +276,9 @@ pub struct TrayEvent {
     pub kind: EventKind,
     pub title: String,
     pub body: String,
+    /// Show it on this PC (the Notifications page can send some kinds to Home Assistant only).
+    #[serde(default = "yes")]
+    pub pc: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -276,6 +317,18 @@ pub struct StatusInfo {
     /// Result of that check, e.g. "Up to date" or why it couldn't check.
     #[serde(default)]
     pub plex_update_note: String,
+    /// The maintenance time ("04:00"), from the Optimise schedule.
+    #[serde(default)]
+    pub maintenance_time: String,
+    /// The service is installing a new version of itself: the tray app reopens afterwards.
+    #[serde(default)]
+    pub app_updating: bool,
+    /// Home Assistant (MQTT): "" when off, else what happened last, e.g. "Connected · sent 10:42".
+    #[serde(default)]
+    pub mqtt_status: String,
+    /// The last MQTT connection worked (None when off or not tried yet).
+    #[serde(default)]
+    pub mqtt_ok: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,6 +368,12 @@ pub struct OptimiseRun {
     #[serde(default)]
     pub plex_stopped_secs: Option<u64>,
     pub ok: bool,
+    /// Deep clean: library database size afterwards (for the Database health chart).
+    #[serde(default)]
+    pub db_size_after: Option<u64>,
+    /// Deep clean: the integrity check passed.
+    #[serde(default)]
+    pub integrity_ok: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -323,6 +382,22 @@ pub struct BackupInfo {
     pub name: String,
     pub created: Option<DateTime<Utc>>,
     pub size: u64,
+    /// Why it was taken, e.g. "before deep clean".
+    #[serde(default)]
+    pub reason: String,
+    /// Plex Media Server version when it was taken ("" for backups made before 2.0.2).
+    #[serde(default)]
+    pub plex_version: String,
+    #[serde(default)]
+    pub db_size: u64,
+    #[serde(default)]
+    pub blobs_size: u64,
+    /// Has Plex's Preferences.xml and registry settings too.
+    #[serde(default)]
+    pub includes_settings: bool,
+    /// The database passed its integrity check when it was backed up.
+    #[serde(default)]
+    pub integrity_ok: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -346,6 +421,9 @@ pub struct OptimiseInfo {
     /// The default backup folder, shown when none is chosen.
     #[serde(default)]
     pub default_backup_dir: String,
+    /// Plex Media Server version running now.
+    #[serde(default)]
+    pub plex_version: String,
 }
 
 /// "2.4 GB"

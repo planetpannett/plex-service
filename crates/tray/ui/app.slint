@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { Theme, Icons, Dot, Pill, Btn, IconBtn, Toggle, Field, Card, Divider, Heading, SettingRow, Segment, Timeline, NavItem, TitleBar, Segmented, DayBar, DayChart } from "widgets.slint";
+import { Theme, Icons, Dot, Pill, Btn, IconBtn, Toggle, Field, Card, Divider, Heading, SettingRow, Segment, Timeline, NavItem, TitleBar, Segmented, DayBar, DayChart, Check } from "widgets.slint";
 import { ListView } from "std-widgets.slint";
 
 export { Theme, Segment, DayBar } from "widgets.slint";
@@ -40,6 +40,32 @@ export struct DropRow {
     result: string,
     tone: int,
     key: int,
+    // "Public IP changed" (tone 1), "Internet down" (2) or "Plex" (3)
+    tag: string,
+    tag-tone: int,
+}
+
+// One kind of notification and where it goes.
+export struct NotifyRow {
+    title: string,
+    caption: string,
+    pc: bool,
+    ha: bool,
+}
+
+// One deep clean on the Database health chart: heights 0–1.
+export struct HealthBar {
+    size: float,
+    time: float,
+    label: string,
+}
+
+export struct HealthTile {
+    label: string,
+    value: string,
+    note: string,
+    // 0 good, 1 warning, 3 neutral
+    tone: int,
 }
 
 export struct StatTile {
@@ -87,6 +113,9 @@ export component FlyoutWindow inherits Window {
     // How many people are playing something right now.
     in property <int> watching;
     in property <string> plex-update;
+    // A newer version of this app, from GitHub ("" when up to date).
+    in property <string> app-update;
+    in property <bool> app-downloading;
 
     callback open-plex();
     callback restart-plex();
@@ -98,6 +127,7 @@ export component FlyoutWindow inherits Window {
     callback aux-open(string);
     callback aux-toggle(string);
     callback install-update();
+    callback install-app-update();
 
     property <bool> running: root.plex-state == 0;
     property <bool> connected: root.plex-state != 5;
@@ -168,10 +198,25 @@ export component FlyoutWindow inherits Window {
             }
             VerticalLayout {
                 alignment: center;
-                IconBtn {
-                    icon: Icons.settings;
-                    enabled: root.connected;
-                    clicked => { root.open-settings(); }
+                Rectangle {
+                    width: gear.preferred-width;
+                    height: gear.preferred-height;
+                    gear := IconBtn {
+                        icon: Icons.settings;
+                        enabled: root.connected;
+                        clicked => { root.open-settings(); }
+                    }
+                    // An update is waiting.
+                    if root.app-update != "": Rectangle {
+                        x: parent.width - 11px;
+                        y: 3px;
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.accent;
+                        border-width: 2px;
+                        border-color: Theme.window;
+                    }
                 }
             }
         }
@@ -238,6 +283,39 @@ export component FlyoutWindow inherits Window {
                 color: Theme.muted;
                 wrap: word-wrap;
                 horizontal-stretch: 1;
+            }
+        }
+
+        // a newer version of this app
+        if root.app-update != "": HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-bottom: 12px;
+            Rectangle {
+                height: 40px;
+                border-radius: 8px;
+                background: uta.has-hover ? Theme.warn-bg : Theme.card;
+                border-width: 1px;
+                border-color: Theme.accent;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text { text: Icons.download; font-family: Theme.icon-font; color: Theme.accent; vertical-alignment: center; }
+                    Text {
+                        text: root.app-downloading ? "Downloading version " + root.app-update + "…" : "Plex Media Server Service " + root.app-update + " is available";
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Text { text: root.app-downloading ? "" : "Install"; color: Theme.accent; font-weight: 600; vertical-alignment: center; }
+                }
+                uta := TouchArea {
+                    enabled: !root.app-downloading;
+                    mouse-cursor: pointer;
+                    clicked => { root.install-app-update(); }
+                }
             }
         }
 
@@ -427,7 +505,7 @@ export component SettingsWindow inherits Window {
     in property <bool> can-manage: true;
     in property <bool> plex-running;
     in property <string> plex-status: "Plex is running";
-    in property <string> service-version: "Service 2.0.1";
+    in property <string> service-version: "Service 2.0.2";
     in property <string> banner;
     in property <bool> busy;
 
@@ -552,8 +630,18 @@ export component SettingsWindow inherits Window {
     callback plex-check-update();
     callback plex-install-update();
 
+    // General: watchdog
+    in-out property <bool> wd-enabled;
+    in-out property <string> wd-slow;
+    in-out property <string> wd-transcoder;
+    in-out property <bool> wd-wait;
+
+    // General: help
+    callback copy-diagnostics();
+
     // General: updates for this app, from GitHub
     in-out property <bool> app-auto-check: true;
+    in-out property <bool> app-auto-install;
     in property <string> app-version-text;
     in property <string> app-update;
     in property <string> app-update-note;
@@ -562,6 +650,38 @@ export component SettingsWindow inherits Window {
     callback app-check-update();
     callback app-install-update();
     callback app-open-release();
+
+    // Notifications
+    in-out property <bool> mqtt-enabled;
+    in-out property <string> mqtt-host;
+    in-out property <string> mqtt-port;
+    in-out property <string> mqtt-user;
+    in-out property <string> mqtt-password;
+    in property <string> mqtt-status;
+    in property <int> mqtt-tone: 3;
+    in property <bool> mqtt-testing;
+    in property <[NotifyRow]> notify-rows;
+    callback mqtt-test();
+    callback mqtt-copy-automation();
+
+    // Remote access: weekly summary
+    in-out property <bool> ra-weekly;
+    in property <string> ra-weekly-title;
+    in property <string> ra-weekly-body;
+    in property <string> ra-drops-note;
+
+    // Optimise: database health
+    in property <[HealthTile]> opt-health-tiles;
+    in property <[HealthBar]> opt-health-bars;
+    in property <string> opt-health-line;
+    in property <string> opt-health-note;
+
+    // Restore preview
+    in-out property <bool> restore-open;
+    in property <string> restore-title;
+    in property <[StatTile]> restore-rows;
+    in property <string> restore-warning;
+    callback restore-confirm();
 
     // Tray: move settings to another PC
     callback export-settings();
@@ -611,6 +731,7 @@ export component SettingsWindow inherits Window {
                         { label: "Drive mappings", icon: Icons.drive },
                         { label: "Remote access", icon: Icons.globe },
                         { label: "Optimise", icon: Icons.gauge },
+                        { label: "Notifications", icon: Icons.bell },
                         { label: "Tray & appearance", icon: Icons.display },
                         { label: "Log", icon: Icons.log },
                     ]: NavItem {
@@ -710,6 +831,35 @@ export component SettingsWindow inherits Window {
                             }
                         }
 
+                        Heading { text: "Watchdog"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Restart Plex if it gets stuck";
+                                    caption: "Plex is running but not doing its job. Each restart is logged with the reason and sent as a notification.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.wd-enabled; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Plex answers very slowly";
+                                    caption: "Longer than 10 seconds to answer, for this many minutes.";
+                                    Field { width: 72px; centered: true; text <=> root.wd-slow; enabled: root.wd-enabled; }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Transcoder stuck with nobody watching";
+                                    caption: "Plex Transcoder using lots of CPU while nobody is streaming and Plex has no jobs running, for this many minutes.";
+                                    Field { width: 72px; centered: true; text <=> root.wd-transcoder; enabled: root.wd-enabled; }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Never restart while someone is watching";
+                                    caption: "Waits for streams to finish first, then restarts.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.wd-wait; enabled: root.wd-enabled; } }
+                                }
+                            }
+                        }
+
                         Heading { text: "Plex updates"; }
                         Card {
                             VerticalLayout {
@@ -786,8 +936,26 @@ export component SettingsWindow inherits Window {
                                 Divider { }
                                 SettingRow {
                                     title: "Check for updates automatically";
-                                    caption: "Once a day, from the releases on GitHub. Installing asks first and keeps your settings.";
+                                    caption: "Once a day, from the releases on GitHub.";
                                     VerticalLayout { alignment: center; Toggle { checked <=> root.app-auto-check; } }
+                                }
+                                Divider { }
+                                SettingRow {
+                                    title: "Install updates automatically";
+                                    caption: "At the maintenance time on the Optimise page, only when nobody is watching. Your settings are kept. Needs Setup to have been run by hand once, so it knows the service account's password.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.app-auto-install; enabled: root.can-manage; } }
+                                }
+                            }
+                        }
+
+                        Heading { text: "Help"; }
+                        Card {
+                            SettingRow {
+                                title: "Copy diagnostics";
+                                caption: "Versions, service status, remote access, the last 200 log lines and your settings, with passwords removed. Paste it into a chat or an issue.";
+                                VerticalLayout {
+                                    alignment: center;
+                                    Btn { icon: Icons.copy; text: "Copy"; clicked => { root.copy-diagnostics(); } }
                                 }
                             }
                         }
@@ -1128,17 +1296,59 @@ export component SettingsWindow inherits Window {
                                             spacing: 12px;
                                             Text { text: row.when; width: 130px; color: Theme.text; vertical-alignment: center; }
                                             Text { text: row.text; horizontal-stretch: 1; color: Theme.soft; overflow: elide; vertical-alignment: center; }
+                                            if row.tag != "": VerticalLayout {
+                                                alignment: center;
+                                                Pill { tone: row.tag-tone; text: row.tag; }
+                                            }
                                             Text {
                                                 text: row.result;
                                                 vertical-alignment: center;
                                                 overflow: elide;
-                                                max-width: 210px;
+                                                max-width: 190px;
                                                 color: row.tone == 0 ? Theme.good-text : row.tone == 2 ? Theme.bad-text : Theme.muted;
                                             }
                                         }
                                         rowta := TouchArea {
                                             mouse-cursor: pointer;
                                             clicked => { root.ra-open-drop(row.key); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.ra-drops-note != "": Text {
+                            text: root.ra-drops-note;
+                            font-size: 12px;
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+
+                        // ---- weekly summary
+                        Heading { text: "Weekly summary"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Send a weekly summary";
+                                    caption: "Mondays at 09:00, to this PC and/or Home Assistant (choose on the Notifications page).";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.ra-weekly; enabled: root.ra-monitor; } }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-bottom: 14px;
+                                    Rectangle {
+                                        border-radius: 8px;
+                                        background: Theme.window;
+                                        border-width: 1px;
+                                        border-color: Theme.card-border;
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            padding-left: 14px;
+                                            spacing: 4px;
+                                            Text { text: "Preview (last 7 days)"; font-size: 12px; color: Theme.muted; }
+                                            Text { text: root.ra-weekly-title; font-weight: 500; color: Theme.text; wrap: word-wrap; }
+                                            Text { text: root.ra-weekly-body; color: Theme.soft; wrap: word-wrap; }
                                         }
                                     }
                                 }
@@ -1414,6 +1624,89 @@ export component SettingsWindow inherits Window {
                             }
                         }
 
+                        Heading { text: "Database health"; }
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 12px;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    for t in root.opt-health-tiles: Rectangle {
+                                        horizontal-stretch: 1;
+                                        border-radius: 8px;
+                                        background: Theme.window;
+                                        border-width: 1px;
+                                        border-color: Theme.card-border;
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            padding-left: 12px;
+                                            spacing: 2px;
+                                            Text { text: t.label; font-size: 12px; color: Theme.muted; }
+                                            Text { text: t.value; font-size: 18px; font-weight: 600; color: Theme.text; }
+                                            Text {
+                                                text: t.note;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                                color: t.tone == 0 ? Theme.good-text : t.tone == 1 ? Theme.warn-text : Theme.muted;
+                                            }
+                                        }
+                                    }
+                                }
+                                if root.opt-health-bars.length > 0: VerticalLayout {
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        spacing: 16px;
+                                        alignment: start;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            VerticalLayout { alignment: center; Rectangle { width: 10px; height: 10px; border-radius: 2px; background: Theme.switch-off; } }
+                                            Text { text: "Size after each deep clean"; font-size: 12px; color: Theme.muted; }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            VerticalLayout { alignment: center; Rectangle { width: 14px; height: 2px; background: #7FB8F0; } }
+                                            Text { text: "Time Plex was stopped"; font-size: 12px; color: Theme.muted; }
+                                        }
+                                    }
+                                    Rectangle {
+                                        height: 140px;
+                                        HorizontalLayout {
+                                            for b[i] in root.opt-health-bars: Rectangle {
+                                                horizontal-stretch: 1;
+                                                Rectangle {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: parent.height - self.height;
+                                                    width: min(parent.width * 0.6, 44px);
+                                                    height: max(2px, b.size * parent.height);
+                                                    border-radius: 3px;
+                                                    background: i == root.opt-health-bars.length - 1 ? Theme.accent : Theme.switch-off;
+                                                }
+                                            }
+                                        }
+                                        Path {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            viewbox-width: 1000;
+                                            viewbox-height: 100;
+                                            commands: root.opt-health-line;
+                                            stroke: #7FB8F0;
+                                            stroke-width: 2px;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        for b in root.opt-health-bars: Text {
+                                            horizontal-stretch: 1;
+                                            text: b.label;
+                                            font-size: 11px;
+                                            color: Theme.muted;
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+                                }
+                                Text { text: root.opt-health-note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                            }
+                        }
+
                         Heading { text: "Backups"; }
                         Card {
                             opacity: root.opt-backup ? 1 : 0.6;
@@ -1463,7 +1756,7 @@ export component SettingsWindow inherits Window {
                                         spacing: 12px;
                                         Text { text: b.text; color: Theme.soft; vertical-alignment: center; horizontal-stretch: 1; }
                                         Btn {
-                                            text: "Restore";
+                                            text: "Restore…";
                                             enabled: root.can-manage && root.opt-task == "";
                                             clicked => { root.opt-restore(b.name); }
                                         }
@@ -1501,8 +1794,157 @@ export component SettingsWindow inherits Window {
                     }
                 }
 
-                // Tray & appearance
+                // Notifications
                 if root.page == 5: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 22px;
+                        padding-bottom: 22px;
+                        spacing: 14px;
+                        alignment: start;
+                        Text { text: "Notifications"; font-size: 22px; font-weight: 600; color: Theme.text; }
+                        Text {
+                            text: "Where each kind of notification goes: this PC (the tray app, if notifications are on under Tray & appearance) and Home Assistant.";
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+
+                        Heading { text: "Home Assistant (MQTT)"; }
+                        Card {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Send notifications to Home Assistant";
+                                    caption: "Through your MQTT broker (e.g. the Mosquitto add-on). Home Assistant gets a \"Plex Media Server Service\" device to use in automations.";
+                                    VerticalLayout { alignment: center; Toggle { checked <=> root.mqtt-enabled; enabled: root.can-manage; } }
+                                }
+                                Divider { }
+                                HorizontalLayout {
+                                    padding: 16px;
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 3;
+                                        spacing: 4px;
+                                        Text { text: "Broker"; font-size: 12px; color: Theme.muted; }
+                                        Field { text <=> root.mqtt-host; placeholder: "homeassistant.local"; enabled: root.mqtt-enabled; }
+                                    }
+                                    VerticalLayout {
+                                        width: 80px;
+                                        spacing: 4px;
+                                        Text { text: "Port"; font-size: 12px; color: Theme.muted; }
+                                        Field { text <=> root.mqtt-port; centered: true; enabled: root.mqtt-enabled; }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-bottom: 16px;
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text { text: "Username"; font-size: 12px; color: Theme.muted; }
+                                        Field { text <=> root.mqtt-user; enabled: root.mqtt-enabled; }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 4px;
+                                        Text { text: "Password"; font-size: 12px; color: Theme.muted; }
+                                        Field { text <=> root.mqtt-password; password: true; enabled: root.mqtt-enabled; }
+                                    }
+                                }
+                                Divider { }
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Dot { tone: root.mqtt-tone; }
+                                        }
+                                        Text {
+                                            text: root.mqtt-status != "" ? root.mqtt-status : root.mqtt-enabled ? "Not connected yet" : "Off";
+                                            color: root.mqtt-tone == 0 ? Theme.good-text : root.mqtt-tone == 2 ? Theme.bad-text : Theme.muted;
+                                            wrap: word-wrap;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                    }
+                                    VerticalLayout { alignment: center; Btn { icon: Icons.copy; text: "Copy example automation"; clicked => { root.mqtt-copy-automation(); } } }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Btn {
+                                            text: root.mqtt-testing ? "Sending…" : "Send test";
+                                            enabled: root.mqtt-enabled && !root.mqtt-testing && root.can-manage;
+                                            clicked => { root.mqtt-test(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Heading { text: "What to send"; }
+                        Card {
+                            VerticalLayout {
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    Text { text: "Event"; font-size: 12px; color: Theme.muted; horizontal-stretch: 1; }
+                                    Text { text: "This PC"; font-size: 12px; color: Theme.muted; width: 72px; horizontal-alignment: center; }
+                                    Text { text: "Home Assistant"; font-size: 12px; color: Theme.muted; width: 104px; horizontal-alignment: center; }
+                                }
+                                for row[i] in root.notify-rows: VerticalLayout {
+                                    Divider { }
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 9px;
+                                        padding-bottom: 9px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 1px;
+                                            Text { text: row.title; font-weight: 500; color: Theme.text; }
+                                            Text { text: row.caption; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                                        }
+                                        HorizontalLayout {
+                                            width: 72px;
+                                            alignment: center;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Check {
+                                                    checked <=> row.pc;
+                                                    enabled: root.can-manage;
+                                                }
+                                            }
+                                        }
+                                        HorizontalLayout {
+                                            width: 104px;
+                                            alignment: center;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Check {
+                                                    checked <=> row.ha;
+                                                    enabled: root.can-manage && root.mqtt-enabled;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Tray & appearance
+                if root.page == 6: ScrollView {
                     width: parent.width;
                     height: parent.height;
                     VerticalLayout {
@@ -1601,7 +2043,7 @@ export component SettingsWindow inherits Window {
                 }
             
                 // Log
-                if root.page == 6: VerticalLayout {
+                if root.page == 7: VerticalLayout {
                     padding-left: 28px;
                     padding-right: 28px;
                     padding-top: 22px;
@@ -1730,6 +2172,81 @@ export component SettingsWindow inherits Window {
         pointer-event(e) => {
             if (e.kind == PointerEventKind.down) {
                 root.start-resize();
+            }
+        }
+    }
+
+    // ---------------------------------------------------- restore preview
+    if root.restore-open: Rectangle {
+        background: #000000a0;
+        // Clicks outside the dialog do nothing.
+        TouchArea { }
+        Rectangle {
+            width: min(parent.width - 48px, 560px);
+            height: dlg.preferred-height;
+            border-radius: 10px;
+            background: Theme.window;
+            border-width: 1px;
+            border-color: Theme.divider;
+            clip: true;
+            dlg := VerticalLayout {
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
+                    Text { text: root.restore-title; font-size: 18px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                    Card {
+                        VerticalLayout {
+                            for r[i] in root.restore-rows: VerticalLayout {
+                                if i > 0: Divider { }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 10px;
+                                    padding-bottom: 10px;
+                                    spacing: 12px;
+                                    Text { text: r.label; color: Theme.muted; width: 120px; }
+                                    Text { text: r.value; color: Theme.text; horizontal-stretch: 1; wrap: word-wrap; }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        border-radius: 8px;
+                        background: Theme.warn-bg;
+                        border-width: 1px;
+                        border-color: Theme.accent;
+                        HorizontalLayout {
+                            padding: 12px;
+                            padding-left: 14px;
+                            spacing: 12px;
+                            Text { text: Icons.warning; font-family: Theme.icon-font; color: Theme.warn-text; }
+                            Text { text: root.restore-warning; color: Theme.text; wrap: word-wrap; horizontal-stretch: 1; }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 60px;
+                    background: Theme.chrome;
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        spacing: 10px;
+                        alignment: end;
+                        VerticalLayout { alignment: center; Btn { text: "Cancel"; width: 96px; clicked => { root.restore-open = false; } } }
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                text: "Restore";
+                                primary: true;
+                                width: 96px;
+                                clicked => {
+                                    root.restore-open = false;
+                                    root.restore-confirm();
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

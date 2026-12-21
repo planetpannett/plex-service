@@ -14,7 +14,7 @@
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
 
     <?ifndef Version ?>
-    <?define Version = "2.0.1" ?>
+    <?define Version = "2.0.2" ?>
     <?endif ?>
 
     <Product Id="*" Name="Plex Service" Language="1033" Version="$(var.Version)" Manufacturer="cjmurph"
@@ -104,6 +104,14 @@
         <CustomAction Id="CheckPrivilege" BinaryKey="UserPrivileges" DllEntry="CheckPrivilege" Execute="immediate" Return="check"/>
         <CustomAction Id="GetUserInfo" BinaryKey="UserPrivileges" DllEntry="GetUserInfo" Execute="immediate" Return="check"/>
         <CustomAction Id="GetUserNameFormatted" BinaryKey="UserPrivileges" DllEntry="GetUserNameFormat" Execute="immediate" Return="ignore"/>
+
+        <!-- Removing the app (not upgrading it): forget the service account password Setup stored
+             for automatic updates. Runs PlexService.exe before its file is removed. -->
+        <CustomAction Id="UninstallCleanup" FileKey="PlexServiceExe" ExeCommand="--uninstall-cleanup"
+                      Execute="deferred" Impersonate="no" Return="ignore"/>
+        <InstallExecuteSequence>
+            <Custom Action="UninstallCleanup" Before="RemoveFiles"><![CDATA[REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE]]></Custom>
+        </InstallExecuteSequence>
     </Product>
 
     <Fragment>

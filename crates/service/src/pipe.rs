@@ -168,7 +168,14 @@ fn dispatch(core: &Arc<Core>, request: Request, can_manage: bool) -> Response {
     };
     match request {
         Request::Status { since } => Response::Status { status: Box::new(core.status(since, can_manage)) },
-        Request::GetSettings => Response::Settings { settings: core.settings() },
+        Request::GetSettings => {
+            let mut settings = core.settings();
+            // Only people who can change the settings see the Home Assistant password.
+            if !can_manage && !settings.notifications.mqtt_password.is_empty() {
+                settings.notifications.mqtt_password = "********".into();
+            }
+            Response::Settings { settings }
+        }
         Request::SetSettings { settings } => ok_or(core.save_settings(settings)),
         Request::Start => {
             log::info!("Start requested from the tray.");
@@ -234,6 +241,10 @@ fn dispatch(core: &Arc<Core>, request: Request, can_manage: bool) -> Response {
             core.send_monitor(MonitorCmd::CheckPlexUpdate);
             Response::Ok
         }
+        Request::TestNotifications { notifications } => match crate::notify::test(core, &notifications) {
+            Ok(text) => Response::Text { text },
+            Err(message) => Response::Error { message },
+        },
     }
 }
 

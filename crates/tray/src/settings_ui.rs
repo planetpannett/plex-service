@@ -5,12 +5,15 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use pms_common::ipc::{self, Request, Response};
-use pms_common::{AuxiliaryApplication, DriveMap, OptimiseTask, PlexState, RemoteState, Settings};
+use pms_common::{AuxiliaryApplication, BackupInfo, DriveMap, OptimiseTask, PlexState, RemoteState, Settings};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{background, platform, views, App, AuxEdit, DriveEdit, LogRow, Msg, SettingsWindow, Theme, SETTINGS_TITLE};
+use crate::{
+    background, platform, views, App, AuxEdit, DriveEdit, LogRow, Msg, NotifyRow, SettingsWindow, StatTile, Theme,
+    SETTINGS_TITLE,
+};
 
 pub struct SettingsCtx {
     pub win: SettingsWindow,
@@ -26,6 +29,89 @@ pub struct SettingsCtx {
     groups: Vec<views::DropGroup>,
     /// What to say when a day in the 31-day chart is clicked.
     day_texts: Vec<String>,
+    /// Notifications page: one row per kind (see NOTIFY_ROWS).
+    notify_rows: Rc<VecModel<NotifyRow>>,
+    /// Backups shown on the Optimise page, for the restore preview.
+    backups: Vec<BackupInfo>,
+    plex_version: String,
+    /// The backup the restore preview is showing.
+    restore_name: String,
+}
+
+/// Notifications page rows, in this order: (title, caption).
+const NOTIFY_ROWS: [(&str, &str); 6] = [
+    ("Plex stopped or restarted", "By itself, by the watchdog, or for an update"),
+    ("Remote access down / back", "After the drop-grouping time, so blips stay quiet"),
+    ("Weekly remote access summary", "Mondays at 09:00"),
+    ("Library folders offline", "Plex is waiting for a NAS or drive"),
+    ("Optimise finished or failed", "Quick optimise, deep clean and clean-ups"),
+    ("Updates", "Plex and this app: available, installing, installed"),
+];
+
+/// Example Home Assistant automation for the Notifications page's copy button.
+const EXAMPLE_AUTOMATION: &str = r#"alias: Plex Media Server Service notifications
+description: Sends Plex Media Server Service notifications to your phone.
+triggers:
+  - trigger: state
+    entity_id: event.plex_media_server_service_notification
+conditions:
+  - condition: template
+    value_template: "{{ trigger.to_state.state not in ['unknown', 'unavailable'] }}"
+actions:
+  - action: notify.mobile_app_YOUR_PHONE
+    data:
+      title: "{{ trigger.to_state.attributes.title }}"
+      message: "{{ trigger.to_state.attributes.message }}"
+mode: queued
+"#;
+
+fn notify_rows(n: &pms_common::NotificationSettings) -> Vec<NotifyRow> {
+    let pairs = [
+        (n.plex_pc, n.plex_ha),
+        (n.remote_pc, n.remote_ha),
+        (n.weekly_pc, n.weekly_ha),
+        (n.folders_pc, n.folders_ha),
+        (n.optimise_pc, n.optimise_ha),
+        (n.updates_pc, n.updates_ha),
+    ];
+    NOTIFY_ROWS
+        .iter()
+        .zip(pairs)
+        .map(|((title, caption), (pc, ha))| NotifyRow { title: (*title).into(), caption: (*caption).into(), pc, ha })
+        .collect()
+}
+
+fn collect_notifications(
+    win: &SettingsWindow,
+    rows: &VecModel<NotifyRow>,
+    base: &pms_common::NotificationSettings,
+) -> pms_common::NotificationSettings {
+    let mut n = base.clone();
+    n.mqtt_enabled = win.get_mqtt_enabled();
+    n.mqtt_host = win.get_mqtt_host().trim().to_string();
+    n.mqtt_port = parse_num(&win.get_mqtt_port(), base.mqtt_port);
+    n.mqtt_username = win.get_mqtt_user().trim().to_string();
+    n.mqtt_password = win.get_mqtt_password().to_string();
+    let get = |i: usize| rows.row_data(i).map(|r| (r.pc, r.ha));
+    if let Some((pc, ha)) = get(0) {
+        (n.plex_pc, n.plex_ha) = (pc, ha);
+    }
+    if let Some((pc, ha)) = get(1) {
+        (n.remote_pc, n.remote_ha) = (pc, ha);
+    }
+    if let Some((pc, ha)) = get(2) {
+        (n.weekly_pc, n.weekly_ha) = (pc, ha);
+    }
+    if let Some((pc, ha)) = get(3) {
+        (n.folders_pc, n.folders_ha) = (pc, ha);
+    }
+    if let Some((pc, ha)) = get(4) {
+        (n.optimise_pc, n.optimise_ha) = (pc, ha);
+    }
+    if let Some((pc, ha)) = get(5) {
+        (n.updates_pc, n.updates_ha) = (pc, ha);
+    }
+    n
 }
 
 /// One line of the service log, ready to filter.
@@ -51,7 +137,7 @@ fn parse_num(text: &str, fallback: i32) -> i32 {
     text.trim().parse::<i32>().unwrap_or(fallback)
 }
 
-fn fill(win: &SettingsWindow, aux: &VecModel<AuxEdit>, drives: &VecModel<DriveEdit>, s: &Settings) {
+fn fill(win: &SettingsWindow, aux: &VecModel<AuxEdit>, drives: &VecModel<DriveEdit>, rows: &VecModel<NotifyRow>, s: &Settings) {
     win.set_plex_location(s.user_defined_install_location.clone().into());
     win.set_auto_restart(s.auto_restart);
     win.set_restart_delay(s.restart_delay.to_string().into());
@@ -59,6 +145,19 @@ fn fill(win: &SettingsWindow, aux: &VecModel<AuxEdit>, drives: &VecModel<DriveEd
     win.set_wait_libraries(s.wait_for_libraries);
     win.set_wait_minutes(s.wait_for_libraries_minutes.to_string().into());
     win.set_plex_auto_update(s.plex_update_auto);
+    win.set_wd_enabled(s.watchdog_enabled);
+    win.set_wd_slow(s.watchdog_slow_minutes.to_string().into());
+    win.set_wd_transcoder(s.watchdog_transcoder_minutes.to_string().into());
+    win.set_wd_wait(s.watchdog_wait_for_viewers);
+    win.set_app_auto_install(s.app_update_auto);
+    win.set_ra_weekly(s.remote_weekly_summary);
+    let n = &s.notifications;
+    win.set_mqtt_enabled(n.mqtt_enabled);
+    win.set_mqtt_host(n.mqtt_host.clone().into());
+    win.set_mqtt_port(n.mqtt_port.to_string().into());
+    win.set_mqtt_user(n.mqtt_username.clone().into());
+    win.set_mqtt_password(n.mqtt_password.clone().into());
+    rows.set_vec(notify_rows(n));
 
     aux.set_vec(
         s.auxiliary_applications
@@ -108,7 +207,13 @@ fn fill(win: &SettingsWindow, aux: &VecModel<AuxEdit>, drives: &VecModel<DriveEd
     win.set_opt_backup_folder(s.optimise.backup_folder.clone().into());
 }
 
-fn collect(win: &SettingsWindow, aux: &VecModel<AuxEdit>, drives: &VecModel<DriveEdit>, base: &Settings) -> Settings {
+fn collect(
+    win: &SettingsWindow,
+    aux: &VecModel<AuxEdit>,
+    drives: &VecModel<DriveEdit>,
+    rows: &VecModel<NotifyRow>,
+    base: &Settings,
+) -> Settings {
     let mut s = base.clone();
     s.user_defined_install_location = win.get_plex_location().trim().to_string();
     s.auto_restart = win.get_auto_restart();
@@ -117,6 +222,13 @@ fn collect(win: &SettingsWindow, aux: &VecModel<AuxEdit>, drives: &VecModel<Driv
     s.wait_for_libraries = win.get_wait_libraries();
     s.wait_for_libraries_minutes = parse_num(&win.get_wait_minutes(), base.wait_for_libraries_minutes);
     s.plex_update_auto = win.get_plex_auto_update();
+    s.watchdog_enabled = win.get_wd_enabled();
+    s.watchdog_slow_minutes = parse_num(&win.get_wd_slow(), base.watchdog_slow_minutes);
+    s.watchdog_transcoder_minutes = parse_num(&win.get_wd_transcoder(), base.watchdog_transcoder_minutes);
+    s.watchdog_wait_for_viewers = win.get_wd_wait();
+    s.app_update_auto = win.get_app_auto_install();
+    s.remote_weekly_summary = win.get_ra_weekly();
+    s.notifications = collect_notifications(win, rows, &base.notifications);
 
     s.auxiliary_applications = aux
         .iter()
@@ -200,8 +312,10 @@ pub fn open(app: &Rc<RefCell<App>>) {
     };
     let aux = Rc::new(VecModel::<AuxEdit>::default());
     let drives = Rc::new(VecModel::<DriveEdit>::default());
+    let notify_rows_model = Rc::new(VecModel::<NotifyRow>::from(notify_rows(&pms_common::NotificationSettings::default())));
     win.set_aux_apps(ModelRc::from(aux.clone()));
     win.set_drives(ModelRc::from(drives.clone()));
+    win.set_notify_rows(ModelRc::from(notify_rows_model.clone()));
 
     {
         let a = app.borrow();
@@ -232,7 +346,7 @@ pub fn open(app: &Rc<RefCell<App>>) {
     if let Some(p) = place {
         win.window().set_size(slint::PhysicalSize::new(p.width, p.height));
         win.window().set_position(slint::PhysicalPosition::new(p.x, p.y));
-        win.set_page(p.page.clamp(0, 6));
+        win.set_page(p.page.clamp(0, 7));
     }
     let _ = win.show();
     if let Some(p) = place {
@@ -257,6 +371,10 @@ pub fn open(app: &Rc<RefCell<App>>) {
             update_check_asked: None,
             groups: Vec::new(),
             day_texts: Vec::new(),
+            notify_rows: notify_rows_model,
+            backups: Vec::new(),
+            plex_version: String::new(),
+            restore_name: String::new(),
         });
     }
     show_app_update(&app.borrow());
@@ -269,7 +387,7 @@ pub fn open(app: &Rc<RefCell<App>>) {
     }
     let a = app.borrow();
     request_data(&a);
-    if a.settings.as_ref().map(|c| c.win.get_page() == 6).unwrap_or(false) {
+    if a.settings.as_ref().map(|c| c.win.get_page() == 7).unwrap_or(false) {
         request_log(&a);
     }
     refresh_status(&a);
@@ -292,6 +410,10 @@ pub fn refresh_drops(app: &mut App) {
     // Newest first; the key is the group's index.
     let rows: Vec<crate::DropRow> = groups.iter().enumerate().rev().map(|(i, g)| views::drop_row(g, i as i32)).collect();
     w.set_ra_drop_count(groups.len() as i32);
+    w.set_ra_drops_note(views::drops_note(&groups).into());
+    let weekly = pms_common::summary::weekly_summary(&app.history_full, chrono::Utc::now());
+    w.set_ra_weekly_title(weekly.title.into());
+    w.set_ra_weekly_body(weekly.body.into());
     w.set_ra_drops(ModelRc::new(VecModel::from(rows)));
     w.set_ra_stats(ModelRc::new(VecModel::from(summary.stats)));
     w.set_ra_days(ModelRc::new(VecModel::from(summary.days)));
@@ -760,17 +882,19 @@ fn wire(app: &Rc<RefCell<App>>, win: &SettingsWindow, aux: &Rc<VecModel<AuxEdit>
     });
     let a = Rc::downgrade(app);
     win.on_opt_restore(move |name| {
-        if !platform::confirm(
-            "Restore a database backup",
-            &format!(
-                "Plex will be stopped, its database replaced with backup {name}, and started again. \
-                 Anything changed in Plex since that backup will be lost.\n\nRestore it?"
-            ),
-        ) {
-            return;
-        }
         if let Some(a) = a.upgrade() {
-            a.borrow().send(Request::RestoreBackup { name: name.to_string() });
+            if let Some(ctx) = a.borrow_mut().settings.as_mut() {
+                show_restore_preview(ctx, name.as_str());
+            }
+        }
+    });
+    let a = Rc::downgrade(app);
+    win.on_restore_confirm(move || {
+        if let Some(a) = a.upgrade() {
+            let name = a.borrow().settings.as_ref().map(|c| c.restore_name.clone()).unwrap_or_default();
+            if !name.is_empty() {
+                a.borrow().send(Request::RestoreBackup { name });
+            }
         }
     });
 
@@ -800,6 +924,47 @@ fn wire(app: &Rc<RefCell<App>>, win: &SettingsWindow, aux: &Rc<VecModel<AuxEdit>
         }
     });
 
+    // ---- help and notifications
+    let a = Rc::downgrade(app);
+    win.on_copy_diagnostics(move || {
+        if let Some(a) = a.upgrade() {
+            let a = a.borrow();
+            if let Some(ctx) = &a.settings {
+                ctx.win.set_banner("Gathering diagnostics…".into());
+            }
+            background(&a.tx, || Some(Msg::Diagnostics(diagnostics())));
+        }
+    });
+    let w = win.as_weak();
+    win.on_mqtt_copy_automation(move || {
+        if let Some(w) = w.upgrade() {
+            w.set_banner(
+                if platform::copy_text(EXAMPLE_AUTOMATION) {
+                    "Example automation copied. In Home Assistant: Settings › Automations › Create › Edit in YAML, paste it, and change notify.mobile_app_YOUR_PHONE to your phone."
+                } else {
+                    "Couldn't use the clipboard. Try again."
+                }
+                .into(),
+            );
+        }
+    });
+    let a = Rc::downgrade(app);
+    win.on_mqtt_test(move || {
+        if let Some(a) = a.upgrade() {
+            let a = a.borrow();
+            let Some(ctx) = &a.settings else { return };
+            let base = ctx.loaded.as_ref().map(|s| s.notifications.clone()).unwrap_or_default();
+            let mut notifications = collect_notifications(&ctx.win, &ctx.notify_rows, &base);
+            notifications.mqtt_enabled = true;
+            ctx.win.set_mqtt_testing(true);
+            background(&a.tx, move || {
+                Some(Msg::NotifyTest(
+                    ipc::get_text(&Request::TestNotifications { notifications }).map_err(|e| e.to_string()),
+                ))
+            });
+        }
+    });
+
     // ---- pages and theme
     let a = Rc::downgrade(app);
     win.on_page_changed(move |page| {
@@ -808,7 +973,7 @@ fn wire(app: &Rc<RefCell<App>>, win: &SettingsWindow, aux: &Rc<VecModel<AuxEdit>
             if page == 4 {
                 request_optimise(&a);
             }
-            if page == 6 {
+            if page == 7 {
                 request_log(&a);
             }
         }
@@ -843,7 +1008,7 @@ fn save(app: &Weak<RefCell<App>>) {
         // Only send the service settings when something changed and this user may change them.
         let new_settings = match &ctx.loaded {
             Some(base) if can_manage => {
-                let updated = collect(&ctx.win, &ctx.aux, &ctx.drives, base);
+                let updated = collect(&ctx.win, &ctx.aux, &ctx.drives, &ctx.notify_rows, base);
                 (updated != *base).then_some(updated)
             }
             _ => None,
@@ -886,7 +1051,7 @@ pub fn handle(app: &mut App, msg: Msg) {
             let Some(ctx) = app.settings.as_mut() else { return };
             match result {
                 Ok(s) => {
-                    fill(&ctx.win, &ctx.aux, &ctx.drives, &s);
+                    fill(&ctx.win, &ctx.aux, &ctx.drives, &ctx.notify_rows, &s);
                     app.merge_minutes = s.remote_access_merge_minutes as i64;
                     ctx.loaded = Some(s);
                     ctx.win.set_banner(SharedString::default());
@@ -914,6 +1079,13 @@ pub fn handle(app: &mut App, msg: Msg) {
             w.set_opt_runs(v.runs);
             w.set_opt_backups(v.backups);
             w.set_opt_backup_default(info.default_backup_dir.clone().into());
+            let health = views::health_view(&info);
+            w.set_opt_health_tiles(ModelRc::new(VecModel::from(health.tiles)));
+            w.set_opt_health_bars(ModelRc::new(VecModel::from(health.bars)));
+            w.set_opt_health_line(health.line.into());
+            w.set_opt_health_note(health.note.into());
+            ctx.backups = info.backups.clone();
+            ctx.plex_version = info.plex_version.clone();
             // Show how the latest run went, for a while after it finished.
             let latest = info.history.first().filter(|r| (chrono::Utc::now() - r.finished).num_minutes() < 30);
             match (info.task.is_none(), latest) {
@@ -940,6 +1112,31 @@ pub fn handle(app: &mut App, msg: Msg) {
                     apply_log_filter(ctx);
                 }
                 Err(e) => ctx.win.set_log_count(format!("Couldn't read the log: {e}").into()),
+            }
+        }
+        Msg::NotifyTest(result) => {
+            if let Some(ctx) = app.settings.as_ref() {
+                ctx.win.set_mqtt_testing(false);
+                ctx.win.set_banner(
+                    match result {
+                        Ok(text) => text,
+                        Err(e) => format!("Home Assistant test: {e}"),
+                    }
+                    .into(),
+                );
+            }
+        }
+        Msg::Diagnostics(text) => {
+            if let Some(ctx) = app.settings.as_ref() {
+                let lines = text.lines().count();
+                ctx.win.set_banner(
+                    if platform::copy_text(&text) {
+                        format!("Diagnostics copied ({lines} lines), with passwords and IP addresses removed.")
+                    } else {
+                        "Couldn't use the clipboard. Try again.".to_string()
+                    }
+                    .into(),
+                );
             }
         }
         Msg::PlexOutages(list) => {
@@ -1000,6 +1197,12 @@ pub fn refresh_status(app: &App) {
                 w.set_banner(s.plex_update_note.clone().into());
             }
         }
+        w.set_mqtt_status(s.mqtt_status.clone().into());
+        w.set_mqtt_tone(match s.mqtt_ok {
+            Some(true) => 0,
+            Some(false) => 2,
+            None => 3,
+        });
         let r = &s.remote;
         w.set_ra_state(r.state.describe().into());
         w.set_ra_tone(views::remote_tone(r.state));
@@ -1087,7 +1290,7 @@ fn export_settings(app: &Weak<RefCell<App>>) {
             product: "Plex Media Server Service".into(),
             version: pms_common::VERSION.into(),
             exported: chrono::Local::now().to_rfc3339(),
-            service: collect(&ctx.win, &ctx.aux, &ctx.drives, base),
+            service: collect(&ctx.win, &ctx.aux, &ctx.drives, &ctx.notify_rows, base),
             tray: platform::TraySettings {
                 theme: ctx.win.get_theme_mode(),
                 notify: ctx.win.get_notify(),
@@ -1137,7 +1340,7 @@ fn import_settings(app: &Weak<RefCell<App>>) {
     match parsed {
         Ok(file) => {
             let service = file.service.sanitised();
-            fill(&ctx.win, &ctx.aux, &ctx.drives, &service);
+            fill(&ctx.win, &ctx.aux, &ctx.drives, &ctx.notify_rows, &service);
             ctx.win.set_theme_mode(file.tray.theme);
             ctx.win.set_notify(file.tray.notify);
             ctx.win.set_app_auto_check(file.tray.check_app_updates);
@@ -1161,4 +1364,169 @@ pub fn show_app_update(app: &App) {
     }
     w.set_app_version_text(caption.into());
     w.set_app_update_note(u.note.clone().into());
+}
+
+/// Fill in and open the restore preview for one backup.
+fn show_restore_preview(ctx: &mut SettingsCtx, name: &str) {
+    let Some(b) = ctx.backups.iter().find(|b| b.name == name).cloned() else { return };
+    let when = b
+        .created
+        .map(|t| t.with_timezone(&chrono::Local).format("%d %b %Y %H:%M").to_string())
+        .unwrap_or_else(|| b.name.clone());
+    let day = b
+        .created
+        .map(|t| t.with_timezone(&chrono::Local).format("%d %b").to_string())
+        .unwrap_or_else(|| "then".into());
+    let reason = if b.reason.is_empty() { String::new() } else { format!(" · {}", b.reason) };
+    let size = if b.db_size > 0 {
+        format!(
+            "{} (database {}, blobs {})",
+            pms_common::format_bytes(b.size),
+            pms_common::format_bytes(b.db_size),
+            pms_common::format_bytes(b.blobs_size)
+        )
+    } else {
+        pms_common::format_bytes(b.size)
+    };
+    let made_with = match (b.plex_version.is_empty(), ctx.plex_version.is_empty()) {
+        (true, _) => "Not recorded (made before 2.0.2)".to_string(),
+        (false, true) => format!("Plex {}", b.plex_version),
+        (false, false) if b.plex_version == ctx.plex_version => format!("Plex {} · the same as now", b.plex_version),
+        (false, false) => format!("Plex {} · you have {} now", b.plex_version, ctx.plex_version),
+    };
+    let rows = vec![
+        StatTile { label: "Made".into(), value: format!("{when}{reason}").into() },
+        StatTile { label: "Size".into(), value: size.into() },
+        StatTile { label: "Made with".into(), value: made_with.into() },
+        StatTile {
+            label: "Includes".into(),
+            value: if b.includes_settings { "Database, Plex settings and registry" } else { "Database only" }.into(),
+        },
+        StatTile {
+            label: "Integrity check".into(),
+            value: match b.integrity_ok {
+                Some(true) => "Passed",
+                Some(false) => "Failed: this backup may be damaged",
+                None => "Not recorded",
+            }
+            .into(),
+        },
+    ];
+    ctx.win.set_restore_title(format!("Restore the backup from {when}?").into());
+    ctx.win.set_restore_rows(ModelRc::new(VecModel::from(rows)));
+    ctx.win.set_restore_warning(
+        format!(
+            "Plex stops while it restores. Anything watched or added since {day} is lost. \
+             The current database is backed up first, so you can undo this."
+        )
+        .into(),
+    );
+    ctx.restore_name = name.to_string();
+    ctx.win.set_restore_open(true);
+}
+
+/// Replace IPv4 addresses with x.x.x.x.
+fn hide_ips(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        // Try to read four dot-separated numbers of 1–3 digits, not inside a longer number.
+        let starts_clean = i == 0 || !(chars[i - 1].is_ascii_digit() || chars[i - 1] == '.');
+        if starts_clean && chars[i].is_ascii_digit() {
+            let mut j = i;
+            let mut parts = 0;
+            loop {
+                let begin = j;
+                while j < chars.len() && chars[j].is_ascii_digit() && j - begin < 4 {
+                    j += 1;
+                }
+                let len = j - begin;
+                if len == 0 || len > 3 {
+                    break;
+                }
+                parts += 1;
+                if parts == 4 || j >= chars.len() || chars[j] != '.' {
+                    break;
+                }
+                j += 1;
+            }
+            let ends_clean = j >= chars.len() || !(chars[j].is_ascii_digit());
+            if parts == 4 && ends_clean {
+                out.push_str("x.x.x.x");
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Everything someone helping would ask for, with passwords and IP addresses taken out.
+fn diagnostics() -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(out, "Plex Media Server Service diagnostics ({})", chrono::Local::now().format("%Y-%m-%d %H:%M"));
+    let _ = writeln!(out, "Tray app {}", pms_common::VERSION);
+    match ipc::get_status(u64::MAX) {
+        Ok(st) => {
+            let _ = writeln!(out, "Service {} · Plex {:?} · Plex version {}", st.service_version, st.plex, st.plex_version);
+            if let Some(t) = st.running_since {
+                let _ = writeln!(out, "Plex up since {}", t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"));
+            }
+            let _ = writeln!(out, "Watching: {}", st.watching.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into()));
+            if let Some(task) = &st.task {
+                let _ = writeln!(out, "Running: {task}");
+            }
+            let r = &st.remote;
+            let _ = writeln!(out, "Remote access: {} {}", r.state.describe(), r.message);
+            let _ = writeln!(out, "Router set-up: {}", r.port_mapping);
+            if let Some(d) = &st.last_down {
+                let _ = writeln!(
+                    out,
+                    "Last time Plex was down: {} ({} {})",
+                    d.start.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"),
+                    d.reason,
+                    d.detail
+                );
+            }
+            let _ = writeln!(out, "Plex updates: {}", st.plex_update_note);
+            if !st.mqtt_status.is_empty() {
+                let _ = writeln!(out, "Home Assistant: {}", st.mqtt_status);
+            }
+            let _ = writeln!(out, "Full control: {}", st.can_manage);
+        }
+        Err(e) => {
+            let _ = writeln!(out, "Service: {e}");
+        }
+    }
+    if let Ok(mut s) = ipc::get_settings() {
+        if !s.notifications.mqtt_password.is_empty() {
+            s.notifications.mqtt_password = "(removed)".into();
+        }
+        let _ = writeln!(out, "\n--- Settings ---\n{}", s.to_json());
+    }
+    match ipc::get_text(&Request::GetLog { lines: 200 }) {
+        Ok(log) => {
+            let _ = writeln!(out, "\n--- Last 200 log lines ---\n{log}");
+        }
+        Err(e) => {
+            let _ = writeln!(out, "\n--- Log ---\nCouldn't read it: {e}");
+        }
+    }
+    hide_ips(&out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hide_ips;
+
+    #[test]
+    fn hides_ip_addresses() {
+        assert_eq!(hide_ips("IP 81.2.3.4 → 203.0.113.24."), "IP x.x.x.x → x.x.x.x.");
+        assert_eq!(hide_ips("version 1.42.2.10156 and 2.0.2"), "version 1.42.2.10156 and 2.0.2");
+        assert_eq!(hide_ips("at 10:42, 3 drops"), "at 10:42, 3 drops");
+    }
 }
