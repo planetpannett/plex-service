@@ -480,7 +480,16 @@ fn wait_for_viewers(core: &Core, api: &PlexApi, what: &str) -> Result<(), String
                 set_task(core, Some(format!("{what}: waiting for playback to finish ({n} watching)")));
                 std::thread::sleep(Duration::from_secs(60));
             }
-            _ => return Ok(()),
+            Some(_) => return Ok(()),
+            // No answer. If Plex isn't running nobody can be watching; if it is, someone may be.
+            None if core.plex_state() != PlexState::Running => return Ok(()),
+            None => {
+                if start.elapsed() > WAIT_FOR_VIEWERS {
+                    return Err("Plex didn't say whether anyone is watching for 30 minutes, not stopping it".into());
+                }
+                set_task(core, Some(format!("{what}: waiting for Plex to say whether anyone is watching")));
+                std::thread::sleep(Duration::from_secs(30));
+            }
         }
     }
 }

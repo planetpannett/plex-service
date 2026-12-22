@@ -1,4 +1,4 @@
-# Plex Media Server Service 2.0.2
+# Plex Media Server Service 2.0.3
 
 <p align="center"><img src="assets/logo.png" alt="Plex Media Server Service logo" width="128"></p>
 
@@ -24,8 +24,8 @@ Double-click **build.bat**. It needs:
 
 When it finishes, `dist\` contains:
 
-- `PlexMediaServerService-2.0.2-Setup.exe`: the installer
-- `PlexMediaServerService-2.0.2.msi`: the same install with plain Windows Installer screens
+- `PlexMediaServerService-2.0.3-Setup.exe`: the installer
+- `PlexMediaServerService-2.0.3.msi`: the same install with plain Windows Installer screens
 
 To release a new version, change `version` in `Cargo.toml` and run build.bat again. GitHub builds the installer on every push (under the run's *Artifacts*) and attaches it to a release when you publish one.
 

@@ -14,7 +14,7 @@
      xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
 
     <?ifndef Version ?>
-    <?define Version = "2.0.2" ?>
+    <?define Version = "2.0.3" ?>
     <?endif ?>
 
     <Product Id="*" Name="Plex Service" Language="1033" Version="$(var.Version)" Manufacturer="cjmurph"

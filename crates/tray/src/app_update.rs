@@ -3,6 +3,7 @@
 //! The newest release's Setup .exe is downloaded to the temp folder and run.
 //! Setup closes the tray, upgrades in place and keeps the settings.
 
+use sha2::Digest;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,6 +21,8 @@ pub struct Release {
     pub setup_url: String,
     pub setup_name: String,
     pub setup_size: u64,
+    /// SHA-256 GitHub lists for the Setup (lower-case hex; empty if there isn't one).
+    pub setup_sha256: String,
     /// The release page, for "What's new".
     pub page: String,
 }
@@ -98,14 +101,27 @@ pub fn check() -> Result<Option<Release>, String> {
         setup_url: asset["browser_download_url"].as_str().unwrap_or_default().to_string(),
         setup_name: asset["name"].as_str().unwrap_or("Setup.exe").to_string(),
         setup_size: asset["size"].as_u64().unwrap_or(0),
+        setup_sha256: checksum(asset["digest"].as_str().unwrap_or_default()),
         page,
     }))
+}
+
+/// "sha256:AB12…" as GitHub lists it → "ab12…"; empty if it isn't one.
+fn checksum(digest: &str) -> String {
+    digest
+        .strip_prefix("sha256:")
+        .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .unwrap_or("")
+        .to_ascii_lowercase()
 }
 
 /// Downloads the release's Setup .exe to the temp folder and checks it.
 pub fn download(rel: &Release) -> Result<PathBuf, String> {
     if rel.setup_url.is_empty() {
         return Err("The release has no download address.".into());
+    }
+    if rel.setup_sha256.is_empty() {
+        return Err("GitHub hasn't listed a checksum for this download yet. Try again later.".into());
     }
     let dir = std::env::temp_dir().join("Plex Service update");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't make a temp folder: {e}"))?;
@@ -133,6 +149,11 @@ pub fn download(rel: &Release) -> Result<PathBuf, String> {
             rel.setup_size
         ));
     }
+    // Exactly the file that was released, not a damaged or swapped one.
+    let sum: String = sha2::Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    if sum != rel.setup_sha256 {
+        return Err("The download doesn't match the released file, so it wasn't used. Try again.".into());
+    }
     if data.len() < 1024 * 1024 || !data.starts_with(b"MZ") {
         return Err("The downloaded file isn't a Windows program. Try again later.".into());
     }
@@ -145,6 +166,14 @@ pub fn download(rel: &Release) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::is_newer;
+
+    #[test]
+    fn checksums() {
+        let h = "AB".repeat(32);
+        assert_eq!(super::checksum(&format!("sha256:{h}")), h.to_lowercase());
+        assert_eq!(super::checksum("sha256:12"), "");
+        assert_eq!(super::checksum(""), "");
+    }
 
     #[test]
     fn versions() {

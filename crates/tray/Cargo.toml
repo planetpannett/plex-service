@@ -23,6 +23,7 @@ rfd.workspace = true
 notify-rust.workspace = true
 ureq.workspace = true
 native-tls.workspace = true
+sha2 = { workspace = true }
 
 [build-dependencies]
 slint-build.workspace = true

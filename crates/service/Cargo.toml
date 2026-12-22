@@ -20,6 +20,7 @@ windows-sys.workspace = true
 windows-service.workspace = true
 ureq.workspace = true
 native-tls.workspace = true
+sha2 = { workspace = true }
 roxmltree.workspace = true
 
 [build-dependencies]
